@@ -2063,34 +2063,11 @@ class TypingController(
         val ic = host.currentInputConnection() ?: return
         val selected = host.readSelectedTextSafely()
         ic.beginBatchEdit()
-        if (selected.isNotEmpty()) {
-            ic.commitText("$open$selected$close", 1)
-        } else {
-            ic.commitText("$open$close", 1)
-            val extracted = try {
-                ic.getExtractedText(ExtractedTextRequest(), 0)
-            } catch (_: Exception) {
-                null
-            }
-            if (extracted != null && extracted.selectionStart >= close.length) {
-                val cursorInside = extracted.selectionStart - close.length
-                ic.setSelection(cursorInside, cursorInside)
-            } else {
-                val before = runCatching { ic.getTextBeforeCursor(4000, 0) }.getOrNull()
-                if (before != null && before.length >= close.length) {
-                    val cursorInside = before.length - close.length
-                    ic.setSelection(cursorInside, cursorInside)
-                } else {
-                    repeat(close.length) {
-                        runCatching {
-                            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT))
-                            ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT))
-                        }
-                    }
-                }
-            }
+        try {
+            commitPairedSymbolAtCursor(open, close, selected, ic::commitText)
+        } finally {
+            ic.endBatchEdit()
         }
-        ic.endBatchEdit()
         host.recordManualEditTouch()
     }
 
