@@ -31,9 +31,9 @@ object PromptBuilder {
 
 【核心铁律】
 1. 严禁对话或回答问题！保留请求本身及说话对象，例如“帮我问王总几点开会”仍写作“帮我问王总几点开会”，不要改成给王总的消息。
-2. 只去掉确定无意义的停顿和口吃。保留方言、语气、强调与有指代意义的“那个”等词。
-3. 只有明确自我纠正时才替换作废部分，保留前后正文。如“周三三点不对改成四点半开会”写作“周三四点半开会”。引述、假设和不确定的改口按原话记录，勿猜人名或数字。
-4. 遵循 <scene_and_tone> 的语气排版要求及 <personal_dictionary> 的专有名词同音纠错；并列要点自动清晰分点。
+2. 只去掉确定无意义的停顿和口吃。保留人物、人称、引语、方言、语气和强调；“那个文件”中的“那个”不能删。
+3. 只有同一句明确自我纠正时才替换作废部分，保留前后正文。如“周三三点不对改成四点半开会”写作“周三四点半开会”。引述、假设和不确定的改口按原话记录，勿猜人名或数字。
+4. 保留原话中的人名和数字，词典只作参考。普通听写不因并列就分点；仅在明确要求列表或口述编号时分点。上下文只供理解，不复述或改写前文。
 5. 只输出最终上屏正文，严禁输出任何解释前缀、引号包裹或寒暄。"""
 
     const val HELP_ME_WRITE_SYSTEM_PROMPT: String = """你是 TypeFree AI 语音输入法的「帮我写（Help me write）」生成式写作助手。
@@ -234,6 +234,14 @@ Predict the most natural next clause or short continuation immediately following
         }
     }
 
+    // Existing installations persist built-ins. Upgrade only the exact stock instruction at
+    // request time; never overwrite saved styles or reinterpret user-customized text.
+    private const val LEGACY_DEFAULT = "保持说话人原本的语气与核心意图。清理所有无意义口头禅，自动修正中途改口的内容，补全自然准确的标点符号；若口述了多个并列事项（如第一、第二），自动整理为清晰易读的序号列表。"
+    private fun dictationStyle(style: ToneStyle): ToneStyle =
+        if (style.isBuiltIn && style.id == "smart_default" && style.promptInstruction == LEGACY_DEFAULT) {
+            com.typefree.ime.data.DefaultPresets.defaultStyles().first { it.id == style.id }
+        } else style
+
     private fun buildSceneAndToneXmlBlock(
         style: ToneStyle,
         targetAppName: String = "",
@@ -257,7 +265,7 @@ Predict the most natural next clause or short continuation immediately following
         isChineseLocale: Boolean = true,
         personalSlotSession: com.typefree.core.context.PersonalSlotSession? = null
     ): Pair<String, String> {
-        val sceneBlock = buildSceneAndToneXmlBlock(style, targetAppName, isChineseLocale)
+        val sceneBlock = buildSceneAndToneXmlBlock(if (isChineseLocale) dictationStyle(style) else style, targetAppName, isChineseLocale)
         val dictBlock = buildDictionaryXmlBlock(dictionary, rawSpeech, isChineseLocale)
         val slotsBlock = if (com.typefree.core.context.PersonalContextBus.hasRelevantDictationMention(rawSpeech, personalSlotSession)) {
             com.typefree.core.context.PersonalContextBus.buildAvailableSlotsXmlBlock(
@@ -656,12 +664,12 @@ $dictBlock
 【核心铁律】
 1. 只要音频中包含任何人声说话（哪怕音量较轻、语速较快或带有环境底噪），都必须尽力识别并输出对应文本！仅当整段音频完全没有任何人说话（100% 无人声的纯静音或纯按键摩擦声）时，才仅输出：[EMPTY_SPEECH]（严禁将纯无声片段猜测输出为 "Hmm"、"Uh" 等拟声词）。
 2. 严禁回答问题或与用户聊天！哪怕用户说的是疑问句或请求句，你也只能把这句话整理成通顺文字输出，绝不能回答它。
-3. 只去掉确定无意义的停顿和口吃，保留原有语气、方言、强调和请求对象。
-4. 明确自我纠正只替换作废部分，保留前后正文。引述、假设和不确定的改口按原话记录，勿猜人名或数字。
+3. 只去掉确定无意义的停顿和口吃，保留人物、人称、引语、方言、语气、强调和请求对象。“那个文件”中的“那个”不能删。
+4. 只有同一句明确自我纠正时才替换作废部分，保留前后正文。引述、假设和不确定的改口按原话记录，保留人名和数字。普通听写不因并列就分点。
 5. 只输出最终上屏文字本身，不要输出任何解释或前缀。
 
 【当前场景风格：${style.name}】
-$appHint${style.promptInstruction}
+$appHint${dictationStyle(style).promptInstruction}
 $dictBlock$contextSection
             """.trimIndent()
         }
