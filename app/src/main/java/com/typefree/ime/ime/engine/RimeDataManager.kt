@@ -2064,6 +2064,11 @@ class RimeDataManager(
         File(sharedDir, FULL_DICT_MARKER_FILENAME).delete()
         File(sharedDir, CUSTOM_SCHEMA_META_FILENAME).delete()
         File(sharedDir, CUSTOM_SCHEMA_ID_FILENAME).delete()
+        // Explicit reset also releases receipts for deleted patches that listFiles cannot see.
+        for (id in listOf("default", "rime_ice", "t9") + DoublePinyinLayout.ALL_SCHEMA_IDS) {
+            val patch = File(sharedDir, "$id.custom.yaml")
+            if (!patch.exists()) forgetRemovedPatch(patch)
+        }
         val builtinSet = BUILTIN_ASSET_FILES.toSet()
         sharedDir.listFiles().orEmpty().forEach { f ->
             if (f.isFile && f.name !in builtinSet) {

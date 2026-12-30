@@ -61,6 +61,41 @@ class RimeDeployIdempotencyAndStateSyncTest {
     }
 
     @Test
+    fun explicitResetRegeneratesPreviouslyDeletedBuiltInPatches() = withMigrationDirs { shared, user ->
+        val default = shared.resolve("default.custom.yaml")
+        val t9 = shared.resolve("t9.custom.yaml")
+        val flypy = shared.resolve("double_pinyin_flypy.custom.yaml")
+        fun receipt(file: File) = user.resolve(".r6-patches/${file.name}.sha256")
+        fun start() = RimeDataManager(shared, user, TrackingStubRimeClient()).also {
+            assertTrue(it.deployDefaultSync(InputScheme.RIME_T9_PINYIN) is RimeDeploymentState.Ready)
+        }
+        shared.resolve("extra.gram").writeText("synthetic")
+        start()
+        val unrelated = receipt(shared.resolve("local.custom.yaml")).apply { writeText("keep") }
+        val userPatch = user.resolve("local.custom.yaml").apply { writeText("mine") }
+        assertTrue(default.delete())
+        assertTrue(flypy.delete())
+        t9.writeText("")
+        val dm = start()
+        assertFalse(default.exists())
+        assertFalse(flypy.exists())
+        assertTrue(receipt(default).isFile && receipt(flypy).isFile)
+        assertEquals("", t9.readText())
+        assertTrue(dm.restoreDefaultRimeDataSync() is RimeDeploymentState.Ready)
+        assertEquals("rime_ice", dm.rimeBridge.activeSchemaId)
+        assertTrue(default.readText().contains("- schema: rime_ice"))
+        assertEquals(RimeDataManager.computeFileSha256(default), receipt(default).readText())
+        assertFalse(receipt(flypy).exists())
+        assertFalse(receipt(t9).exists())
+        assertEquals("keep", unrelated.readText())
+        assertEquals("mine", userPatch.readText())
+        shared.resolve("extra.gram").writeText("synthetic")
+        start()
+        assertTrue(flypy.readText().contains("language: extra"))
+        assertTrue(t9.readText().contains("language: extra"))
+    }
+
+    @Test
     fun managerRemovalAllowsRegenerationAndSchemeChanges() = withMigrationDirs { shared, user ->
         val dm = RimeDataManager(shared, user, TrackingStubRimeClient())
         val t9 = shared.resolve("t9.custom.yaml")
