@@ -1,0 +1,618 @@
+package com.typefree.ime.data
+
+import com.typefree.core.offline.AiTask
+import com.typefree.core.offline.CloudAvailability
+import com.typefree.core.offline.CloudPipelineHint
+import com.typefree.core.offline.LocalModelRegistrySnapshot
+import com.typefree.core.offline.OfflineRoutePlanner
+import com.typefree.core.offline.ReadinessState
+import com.typefree.core.offline.RouteBadge
+import com.typefree.core.offline.RouteInput
+import com.typefree.core.offline.RoutePlan
+import com.typefree.ime.network.AiPipelineEngine
+import com.typefree.ime.network.EndpointResolver
+
+object OfflineRouteBridge {
+
+    fun buildRouteInput(
+        task: AiTask,
+        settings: AppSettings,
+        registrySnapshot: LocalModelRegistrySnapshot = LocalModelRegistrySnapshot(),
+        isNetworkAvailable: Boolean = true,
+        isSecureField: Boolean = false,
+        isIncognito: Boolean = settings.manualIncognitoMode,
+        isThermalThrottled: Boolean = false
+    ): RouteInput {
+        val cloud = projectCloudAvailability(settings)
+        return RouteInput(
+            task = task,
+            offline = settings.offlineConfig.toCoreData(),
+            registry = registrySnapshot,
+            cloud = cloud,
+            isNetworkAvailable = isNetworkAvailable,
+            isSecureField = isSecureField,
+            isIncognito = isIncognito,
+            isThermalThrottled = isThermalThrottled,
+            liveWriteSettingEnabled = settings.liveWriteToEditor
+        )
+    }
+
+    fun resolvePlan(
+        task: AiTask,
+        settings: AppSettings,
+        registrySnapshot: LocalModelRegistrySnapshot = LocalModelRegistrySnapshot(),
+        isNetworkAvailable: Boolean = true,
+        isSecureField: Boolean = false,
+        isIncognito: Boolean = settings.manualIncognitoMode,
+        isThermalThrottled: Boolean = false
+    ): RoutePlan {
+        val input = buildRouteInput(
+            task = task,
+            settings = settings,
+            registrySnapshot = registrySnapshot,
+            isNetworkAvailable = isNetworkAvailable,
+            isSecureField = isSecureField,
+            isIncognito = isIncognito,
+            isThermalThrottled = isThermalThrottled
+        )
+        return OfflineRoutePlanner.resolveRoute(input)
+    }
+
+    fun resolveReadiness(
+        settings: AppSettings,
+        registrySnapshot: LocalModelRegistrySnapshot = LocalModelRegistrySnapshot(),
+        isNetworkAvailable: Boolean = true
+    ): ReadinessState {
+        val input = buildRouteInput(
+            task = AiTask.DICTATE,
+            settings = settings,
+            registrySnapshot = registrySnapshot,
+            isNetworkAvailable = isNetworkAvailable,
+            isSecureField = false,
+            isIncognito = settings.manualIncognitoMode,
+            isThermalThrottled = false
+        )
+        return OfflineRoutePlanner.resolveReadiness(input)
+    }
+
+    fun formatBadgeForDictate(
+        settings: AppSettings,
+        registrySnapshot: LocalModelRegistrySnapshot = LocalModelRegistrySnapshot(),
+        isNetworkAvailable: Boolean = true
+    ): RouteBadge {
+        return resolvePlan(
+            task = AiTask.DICTATE,
+            settings = settings,
+            registrySnapshot = registrySnapshot,
+            isNetworkAvailable = isNetworkAvailable
+        ).badge
+    }
+
+    internal fun projectCloudAvailability(settings: AppSettings): CloudAvailability {
+        val pipelineHint = when (settings.pipelineMode) {
+            PipelineMode.DUAL_STAGE -> CloudPipelineHint.DUAL_STAGE
+            PipelineMode.MULTIMODAL_DIRECT -> when (settings.multimodalConfig.protocol) {
+                MultimodalProtocol.GEMINI_NATIVE -> CloudPipelineHint.MULTIMODAL_GEMINI
+                MultimodalProtocol.OPENAI_AUDIO_CHAT -> CloudPipelineHint.MULTIMODAL_OPENAI_AUDIO
+            }
+        }
+
+        val effectiveStt = resolveEffectiveSttConfig(settings)
+        val hasCloudStt = when (effectiveStt.protocol) {
+            SttProtocol.OPENAI_HTTP ->
+                effectiveStt.baseUrl.isNotBlank() &&
+                    (effectiveStt.apiKey.isNotBlank() || AiPipelineEngine.isLocalEndpoint(effectiveStt.baseUrl))
+            SttProtocol.ALIYUN_DASHSCOPE_WS,
+            SttProtocol.VOLCENGINE_SAUC_WS,
+            SttProtocol.GEMINI_LIVE_WS -> effectiveStt.apiKey.isNotBlank()
+        }
+        val cloudSttSupportsLiveWrite = hasCloudStt && effectiveStt.protocol != SttProtocol.OPENAI_HTTP
+
+        val effectiveLlm = resolveEffectiveLlmConfig(settings)
+        val hasCloudLlm = effectiveLlm.baseUrl.isNotBlank() &&
+            (effectiveLlm.apiKey.isNotBlank() || AiPipelineEngine.isLocalEndpoint(effectiveLlm.baseUrl))
+
+        val mmCfg = settings.multimodalConfig
+        val hasCloudMultimodal = mmCfg.baseUrl.isNotBlank() &&
+            (mmCfg.apiKey.isNotBlank() || AiPipelineEngine.isLocalEndpoint(mmCfg.baseUrl))
+
+        return CloudAvailability(
+            pipelineHint = pipelineHint,
+            hasCloudStt = hasCloudStt,
+            cloudSttSupportsLiveWrite = cloudSttSupportsLiveWrite,
+            hasCloudLlm = hasCloudLlm,
+            llmPolishEnabled = settings.llmConfig.enabled,
+            hasCloudMultimodal = hasCloudMultimodal
+        )
+    }
+
+    private fun resolveEffectiveSttConfig(settings: AppSettings): SttConfig {
+        val primary = settings.sttConfig
+        if (primary.apiKey.isNotBlank() || AiPipelineEngine.isLocalEndpoint(primary.baseUrl)) {
+            return primary
+        }
+        val vault = UnifiedProviderCatalog.hydrateVaultFromSettings(settings)
+        val pid = UnifiedProviderCatalog.inferSttProviderId(primary)
+        val cred = vault[pid]
+        val vaultKey = if (pid == UnifiedProviderCatalog.ID_VOLCENGINE) {
+            cred?.sttApiKey?.ifBlank { cred.apiKey }.orEmpty()
+        } else {
+            cred?.apiKey.orEmpty()
+        }
+        if (vaultKey.isNotBlank()) {
+            val spec = UnifiedProviderCatalog.specFor(pid)
+            val resolvedBase = when {
+                pid == UnifiedProviderCatalog.ID_DEEPSEEK ->
+                    primary.baseUrl.ifBlank {
+                        EndpointResolver.resolveSttEndpoint(
+                            cred?.customBaseUrl?.ifBlank { EndpointResolver.DEFAULT_DEEPSEEK_ASR_URL }
+                                ?: EndpointResolver.DEFAULT_DEEPSEEK_ASR_URL
+                        )
+                    }
+                (pid == UnifiedProviderCatalog.ID_CUSTOM || pid == UnifiedProviderCatalog.ID_GOOGLE) &&
+                    !cred?.customBaseUrl.isNullOrBlank() &&
+                    (primary.baseUrl.isBlank() ||
+                        primary.baseUrl.trimEnd('/').equals(spec.defaultBaseUrl.trimEnd('/'), ignoreCase = true)) ->
+                    cred!!.customBaseUrl
+                else -> primary.baseUrl.ifBlank { spec.defaultBaseUrl }
+            }
+            val resolvedAppId = if (pid == UnifiedProviderCatalog.ID_VOLCENGINE) {
+                primary.appId.ifBlank { cred?.appId.orEmpty() }
+            } else {
+                primary.appId
+            }
+            return primary.copy(
+                apiKey = vaultKey,
+                appId = resolvedAppId,
+                baseUrl = resolvedBase,
+                model = primary.model.ifBlank { spec.defaultSttModel }
+            )
+        }
+        val isDeepSeekStt = primary.presetId == "deepseek_asr" ||
+            primary.presetId == "deepseek" ||
+            EndpointResolver.isDeepSeekAsrEndpoint(primary.baseUrl)
+        if (isDeepSeekStt) {
+            val deepSeekVaultKey = settings.providerVault[UnifiedProviderCatalog.ID_DEEPSEEK]?.apiKey.orEmpty()
+            val llmKey = settings.llmConfig.apiKey.takeIf {
+                UnifiedProviderCatalog.inferLlmProviderId(settings.llmConfig) == UnifiedProviderCatalog.ID_DEEPSEEK
+            }.orEmpty()
+            val resolvedKey = deepSeekVaultKey.ifBlank { llmKey }
+            if (resolvedKey.isNotBlank()) {
+                return primary.copy(
+                    apiKey = resolvedKey,
+                    baseUrl = primary.baseUrl.ifBlank { EndpointResolver.DEFAULT_DEEPSEEK_ASR_URL },
+                    model = primary.model.ifBlank { "deepseek-asr" }
+                )
+            }
+        }
+        return primary
+    }
+
+    private fun resolveEffectiveLlmConfig(settings: AppSettings): LlmConfig {
+        val primary = settings.llmConfig
+        if (primary.apiKey.isNotBlank() ||
+            AiPipelineEngine.isLocalEndpoint(primary.baseUrl) ||
+            primary.presetId.startsWith("local_", ignoreCase = true)
+        ) {
+            return primary
+        }
+        val vault = UnifiedProviderCatalog.hydrateVaultFromSettings(settings)
+        val pid = UnifiedProviderCatalog.inferLlmProviderId(primary)
+        val sameCred = vault[pid]
+        val sameVaultKey = if (pid == UnifiedProviderCatalog.ID_VOLCENGINE) {
+            sameCred?.apiKey?.ifBlank { sameCred.sttApiKey }.orEmpty()
+        } else {
+            sameCred?.apiKey.orEmpty()
+        }
+        if (sameVaultKey.isNotBlank()) {
+            val spec = UnifiedProviderCatalog.specFor(pid)
+            val cleanVaultBase = sameCred?.customBaseUrl
+                ?.trim()
+                ?.removeSuffix("/tools/asr")
+                ?.trimEnd('/')
+                .orEmpty()
+            val resolvedBase = when {
+                primary.baseUrl.isBlank() -> cleanVaultBase.ifBlank { spec.defaultBaseUrl }
+                (spec.supportsCustomBaseUrl || pid == UnifiedProviderCatalog.ID_DEEPSEEK) &&
+                    cleanVaultBase.isNotBlank() &&
+                    primary.baseUrl.trimEnd('/').equals(spec.defaultBaseUrl.trimEnd('/'), ignoreCase = true) ->
+                    cleanVaultBase
+                else -> primary.baseUrl
+            }
+            return primary.copy(
+                baseUrl = resolvedBase,
+                apiKey = sameVaultKey,
+                model = primary.model.ifBlank { spec.defaultLlmModel }
+            )
+        }
+        val deepSeekVaultKey = settings.providerVault[UnifiedProviderCatalog.ID_DEEPSEEK]?.apiKey.orEmpty()
+        val deepSeekKey = when {
+            EndpointResolver.isDeepSeekAsrEndpoint(settings.sttConfig.baseUrl) && settings.sttConfig.apiKey.isNotBlank() ->
+                settings.sttConfig.apiKey
+            (primary.presetId == "deepseek" || EndpointResolver.isOfficialDeepSeekHost(primary.baseUrl)) && deepSeekVaultKey.isNotBlank() ->
+                deepSeekVaultKey
+            else -> ""
+        }
+        if (deepSeekKey.isNotBlank()) {
+            val deepSeekBase = settings.providerVault[UnifiedProviderCatalog.ID_DEEPSEEK]?.customBaseUrl
+                ?.takeIf { it.isNotBlank() }
+                ?.removeSuffix("/tools/asr")
+                ?: primary.baseUrl.takeIf { it.isNotBlank() }?.removeSuffix("/tools/asr")
+                ?: "https://api.deepseek.com/v1"
+            return primary.copy(
+                presetId = "deepseek",
+                baseUrl = deepSeekBase,
+                apiKey = deepSeekKey,
+                model = primary.model.ifBlank { "deepseek-chat" }
+            )
+        }
+        val googleVaultKey = settings.providerVault[UnifiedProviderCatalog.ID_GOOGLE]?.apiKey.orEmpty()
+        val geminiKey = when {
+            settings.sttConfig.protocol == SttProtocol.GEMINI_LIVE_WS && settings.sttConfig.apiKey.isNotBlank() ->
+                settings.sttConfig.apiKey
+            settings.multimodalConfig.protocol == MultimodalProtocol.GEMINI_NATIVE && settings.multimodalConfig.apiKey.isNotBlank() ->
+                settings.multimodalConfig.apiKey
+            googleVaultKey.isNotBlank() -> googleVaultKey
+            else -> ""
+        }
+        if (geminiKey.isNotBlank()) {
+            val geminiBase = settings.providerVault[UnifiedProviderCatalog.ID_GOOGLE]?.customBaseUrl
+                ?.takeIf { it.isNotBlank() }
+                ?: settings.sttConfig.baseUrl.takeIf {
+                    settings.sttConfig.protocol == SttProtocol.GEMINI_LIVE_WS && it.isNotBlank() && !it.startsWith("wss://", true)
+                }
+                ?: "https://generativelanguage.googleapis.com/v1beta"
+            return primary.copy(
+                presetId = "gemini_llm",
+                baseUrl = geminiBase,
+                apiKey = geminiKey,
+                model = "gemini-3.5-flash-lite",
+                thinkingMode = ThinkingMode.DISABLED
+            )
+        }
+        // In DUAL_STAGE mode, also resolve cross-provider vault fallback (preserving CloudMultimodalTextFallback in MULTIMODAL_DIRECT)
+        if (settings.pipelineMode == PipelineMode.DUAL_STAGE) {
+            val sttProviderId = UnifiedProviderCatalog.inferSttProviderId(settings.sttConfig)
+            val candidateIds = buildList {
+                add(sttProviderId)
+                UnifiedProviderCatalog.providers.forEach { spec ->
+                    if (spec.id != sttProviderId) add(spec.id)
+                }
+            }
+            for (candidateId in candidateIds) {
+                val spec = UnifiedProviderCatalog.specFor(candidateId)
+                if (!spec.supportsLlm) continue
+                val cred = vault[candidateId] ?: continue
+                val candidateKey = if (candidateId == UnifiedProviderCatalog.ID_VOLCENGINE) {
+                    cred.apiKey.ifBlank { cred.sttApiKey }
+                } else {
+                    cred.apiKey
+                }
+                if (candidateKey.isBlank()) continue
+                val cleanBase = cred.customBaseUrl
+                    .trim()
+                    .removeSuffix("/tools/asr")
+                    .trimEnd('/')
+                val resolvedBase = if ((spec.supportsCustomBaseUrl || candidateId == UnifiedProviderCatalog.ID_DEEPSEEK) && cleanBase.isNotBlank()) {
+                    cleanBase
+                } else {
+                    spec.defaultBaseUrl
+                }
+                val presetId = when (candidateId) {
+                    UnifiedProviderCatalog.ID_GOOGLE -> "gemini_llm"
+                    UnifiedProviderCatalog.ID_ALIYUN -> "aliyun_bailian"
+                    UnifiedProviderCatalog.ID_VOLCENGINE -> "doubao"
+                    UnifiedProviderCatalog.ID_SILICONFLOW -> "siliconflow_llm"
+                    UnifiedProviderCatalog.ID_DEEPSEEK -> "deepseek"
+                    else -> "openai_llm"
+                }
+                return primary.copy(
+                    presetId = presetId,
+                    baseUrl = resolvedBase,
+                    apiKey = candidateKey,
+                    model = spec.defaultLlmModel.ifBlank { primary.model }
+                )
+            }
+        }
+        return primary
+    }
+}
+
+object LocalDictionaryPostProcessor {
+
+    private val SENSE_VOICE_TAG_REGEX = Regex("<\\|[^|>]+\\|>")
+    private val MULTI_SPACE_REGEX = Regex("[ \\t]{2,}")
+    private val VARIANT_SPLIT_REGEX = Regex("[,，;；|\\n]")
+    private val LATIN_TOKEN_REGEX = Regex("[A-Za-z][A-Za-z0-9_+.-]{3,}")
+    private val NON_CONTENT_CHAR_REGEX = Regex("[\\p{P}\\p{S}\\s]+")
+
+    /**
+     * Strips SenseVoice emotion / language / event special tags such as
+     * `<|zh|>`, `<|HAPPY|>`, `<|BGM|>`, `<|Speech|>`, `<|woitn|>`.
+     */
+    fun cleanSenseVoiceOutput(raw: String): String {
+        if (raw.isBlank()) return ""
+        return raw
+            .replace(SENSE_VOICE_TAG_REGEX, "")
+            .replace(MULTI_SPACE_REGEX, " ")
+            .trim()
+    }
+
+    /**
+     * Deterministic post-ASR correction using [DictionaryEntry.wrongVariants], followed by
+     * high-confidence fuzzy correction for garbled Latin/English ASR tokens (e.g. `SEEPSEK` -> `DeepSeek`).
+     */
+    fun applyWrongVariantsCorrection(
+        text: String,
+        dictionary: List<DictionaryEntry>
+    ): String {
+        if (text.isBlank() || dictionary.isEmpty()) return text
+        val replacementByLowerVariant = LinkedHashMap<String, Pair<String, String>>()
+        for (entry in dictionary) {
+            if (!entry.enabled) continue
+            val term = entry.term.trim()
+            if (term.isEmpty() || entry.wrongVariants.isBlank()) continue
+            val variants = entry.wrongVariants.split(VARIANT_SPLIT_REGEX)
+            for (rawVariant in variants) {
+                val variant = rawVariant.trim()
+                if (variant.isEmpty() || variant.equals(term, ignoreCase = true)) continue
+                val key = variant.lowercase()
+                if (!replacementByLowerVariant.containsKey(key)) {
+                    replacementByLowerVariant[key] = variant to term
+                }
+            }
+        }
+        val exactFixed = if (replacementByLowerVariant.isEmpty()) {
+            text
+        } else {
+            val orderedPairs = replacementByLowerVariant.values
+                .sortedByDescending { it.first.length }
+            val pattern = orderedPairs.joinToString("|") { Regex.escape(it.first) }
+            val lookup = orderedPairs.associate { it.first.lowercase() to it.second }
+            val regex = Regex(pattern, RegexOption.IGNORE_CASE)
+            regex.replace(text) { matchResult ->
+                lookup[matchResult.value.lowercase()] ?: matchResult.value
+            }
+        }
+        return applyFuzzyLatinDictionaryCorrection(exactFixed, dictionary)
+    }
+
+    /**
+     * Corrects single garbled ASCII/English ASR tokens (length >= 5, e.g. `SEEPSEK` -> `DeepSeek`)
+     * when a single enabled ASCII dictionary term matches uniquely with edit distance <= 2
+     * and similarity >= 0.70.
+     */
+    fun applyFuzzyLatinDictionaryCorrection(
+        text: String,
+        dictionary: List<DictionaryEntry>
+    ): String {
+        if (text.isBlank() || dictionary.isEmpty()) return text
+        val singleWordLatinTerms = dictionary
+            .asSequence()
+            .filter { it.enabled }
+            .map { it.term.trim() }
+            .filter { it.length >= 5 && !it.contains(' ') && it.all { ch -> ch.code < 128 } }
+            .distinctBy { it.lowercase() }
+            .toList()
+        if (singleWordLatinTerms.isEmpty()) return text
+
+        return LATIN_TOKEN_REGEX.replace(text) { match ->
+            val token = match.value
+            if (token.length < 5) return@replace token
+            val tokenLower = token.lowercase()
+            // Exact case-insensitive hit: normalize casing to dictionary term
+            singleWordLatinTerms.firstOrNull { it.equals(token, ignoreCase = true) }?.let { exact ->
+                return@replace exact
+            }
+            var bestTerm: String? = null
+            var bestSim = 0.0
+            var secondBestSim = 0.0
+            for (term in singleWordLatinTerms) {
+                val dist = levenshteinDistance(tokenLower, term.lowercase())
+                val maxLen = maxOf(tokenLower.length, term.length)
+                val sim = 1.0 - (dist.toDouble() / maxLen.toDouble())
+                if (dist <= 2 && sim >= 0.70) {
+                    if (sim > bestSim) {
+                        secondBestSim = bestSim
+                        bestSim = sim
+                        bestTerm = term
+                    } else if (sim > secondBestSim) {
+                        secondBestSim = sim
+                    }
+                }
+            }
+            // Require clear winner (no ambiguous tie)
+            if (bestTerm != null && (bestSim - secondBestSim) >= 0.05) bestTerm else token
+        }
+    }
+
+    /**
+     * Selects ONLY dictionary entries genuinely relevant to [text] (max [maxItems], default 3)
+     * formatted in the exact training style `term (常被误识别为：wrongVariants)` so small local
+     * SLMs (0.8B/2B) never receive a wall of unrelated terms that can trigger regurgitation hallucinations.
+     */
+    fun selectRelevantDictionaryLinesForLocalSlm(
+        text: String,
+        dictionary: List<DictionaryEntry>,
+        maxItems: Int = 3
+    ): List<String> {
+        if (text.isBlank() || dictionary.isEmpty() || maxItems <= 0) return emptyList()
+        val textLower = text.lowercase()
+        val latinTokens = LATIN_TOKEN_REGEX.findAll(text).map { it.value.lowercase() }.toList()
+        val textCjk = text.filter { it.code >= 0x4E00 }
+
+        data class ScoredEntry(val formatted: String, val score: Double)
+        val matched = mutableListOf<ScoredEntry>()
+
+        for (entry in dictionary) {
+            if (!entry.enabled) continue
+            val term = entry.term.trim()
+            if (term.isEmpty()) continue
+            val termLower = term.lowercase()
+            val variants = entry.wrongVariants
+                .split(VARIANT_SPLIT_REGEX)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+
+            var score = 0.0
+            if (textLower.contains(termLower)) {
+                score = maxOf(score, 1.0)
+            }
+            for (v in variants) {
+                if (textLower.contains(v.lowercase())) {
+                    score = maxOf(score, 0.95)
+                }
+            }
+            if (score < 0.9 && latinTokens.isNotEmpty()) {
+                val termWords = termLower.split(Regex("\\s+")).filter { it.length >= 4 && it.all { ch -> ch.code < 128 } }
+                for (tok in latinTokens) {
+                    if (tok.length < 4) continue
+                    for (tw in termWords) {
+                        val dist = levenshteinDistance(tok, tw)
+                        val maxLen = maxOf(tok.length, tw.length)
+                        val sim = 1.0 - (dist.toDouble() / maxLen.toDouble())
+                        if (dist <= 2 && sim >= 0.60) {
+                            score = maxOf(score, sim)
+                        }
+                    }
+                }
+            }
+            if (score < 0.6 && textCjk.length >= 2) {
+                val termCjk = term.filter { it.code >= 0x4E00 }
+                if (termCjk.length >= 2) {
+                    var bigramHit = false
+                    for (i in 0 until termCjk.length - 1) {
+                        if (textCjk.contains(termCjk.substring(i, i + 2))) {
+                            bigramHit = true
+                            break
+                        }
+                    }
+                    if (bigramHit) score = maxOf(score, 0.65)
+                }
+            }
+
+            if (score >= 0.60) {
+                val formatted = if (variants.isNotEmpty()) {
+                    "$term (常被误识别为：${variants.joinToString(", ")})"
+                } else {
+                    term
+                }
+                matched.add(ScoredEntry(formatted, score))
+            }
+        }
+
+        return matched
+            .sortedByDescending { it.score }
+            .distinctBy { it.formatted }
+            .take(maxItems)
+            .map { it.formatted }
+    }
+
+    /**
+     * Safety net for small on-device SLMs (0.8B/2B) on DICTATE tasks:
+     * detects severe hallucination where the model ignores the spoken transcript and emits
+     * unrelated content (e.g. regurgitating dictionary items or unrelated completions).
+     * Carefully allows valid self-corrections (e.g. "两点半哦不对三点半开会吧" -> "三点半开会吧")
+     * by checking both full-string and second-half character overlap.
+     */
+    fun isLikelyHallucinatedDictation(
+        rawTranscript: String,
+        polishedText: String
+    ): Boolean {
+        val rawClean = NON_CONTENT_CHAR_REGEX.replace(rawTranscript, "").lowercase()
+        val polClean = NON_CONTENT_CHAR_REGEX.replace(polishedText, "").lowercase()
+        if (rawClean.length < 4 || polClean.isEmpty()) return false
+
+        // Dictation polishing should clean/shorten speech, never balloon its length dramatically
+        if (polClean.length > rawClean.length * 2 + 8) {
+            return true
+        }
+
+        val fullOverlap = charOverlapRatio(rawClean, polClean)
+        val tailStart = rawClean.length / 2
+        val tailClean = rawClean.substring(tailStart)
+        val tailOverlap = if (tailClean.length >= 2) charOverlapRatio(tailClean, polClean) else fullOverlap
+
+        return fullOverlap < 0.30 && tailOverlap < 0.35
+    }
+
+    /**
+     * Per-tier input length guard preventing prompt overflow / half-sentence truncation on 1K/2K contexts.
+     */
+    fun exceedsLocalInputBudget(
+        modelId: String,
+        task: com.typefree.core.offline.AiTask,
+        inputChars: Int
+    ): Boolean {
+        val isCompact08b = modelId.contains("0_8b", ignoreCase = true) || modelId.contains("0.8b", ignoreCase = true)
+        val maxAllowedChars = when (task) {
+            com.typefree.core.offline.AiTask.SPEAK_TO_EDIT,
+            com.typefree.core.offline.AiTask.TEXT_TRANSFORM -> if (isCompact08b) 200 else 500
+            com.typefree.core.offline.AiTask.TRANSLATE -> if (isCompact08b) 180 else 450
+            com.typefree.core.offline.AiTask.HELP_ME_WRITE -> if (isCompact08b) 160 else 450
+            com.typefree.core.offline.AiTask.DICTATE -> if (isCompact08b) 240 else 600
+            com.typefree.core.offline.AiTask.ASK_AI_CARD -> if (isCompact08b) 160 else 500
+            else -> 1200
+        }
+        return inputChars > maxAllowedChars
+    }
+
+    /**
+     * Safety net for non-dictation rewrites (`SPEAK_TO_EDIT` / `TEXT_TRANSFORM` / `HELP_ME_WRITE`):
+     * catches severe degeneration loops or extreme collapse on long inputs.
+     */
+    fun isLikelyCorruptedRewrite(
+        sourceText: String,
+        outputText: String
+    ): Boolean {
+        val cleanOut = outputText.trim()
+        if (cleanOut.isEmpty()) return true
+        if (cleanOut.length >= 32 && Regex("(.{6,30}?)\\1{3,}").containsMatchIn(cleanOut)) {
+            return true
+        }
+        val cleanSrc = NON_CONTENT_CHAR_REGEX.replace(sourceText, "")
+        val strippedOut = NON_CONTENT_CHAR_REGEX.replace(cleanOut, "")
+        if (cleanSrc.length >= 30 && strippedOut.length < 3) {
+            return true
+        }
+        return false
+    }
+    private fun charOverlapRatio(source: String, target: String): Double {
+        if (source.isEmpty() || target.isEmpty()) return 0.0
+        val targetCounts = HashMap<Char, Int>()
+        for (ch in target) {
+            targetCounts[ch] = (targetCounts[ch] ?: 0) + 1
+        }
+        var matched = 0
+        for (ch in source) {
+            val rem = targetCounts[ch] ?: 0
+            if (rem > 0) {
+                matched++
+                targetCounts[ch] = rem - 1
+            }
+        }
+        return matched.toDouble() / source.length.toDouble()
+    }
+
+    private fun levenshteinDistance(a: String, b: String): Int {
+        if (a == b) return 0
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val prev = IntArray(b.length + 1) { it }
+        val curr = IntArray(b.length + 1)
+        for (i in 1..a.length) {
+            curr[0] = i
+            val ca = a[i - 1]
+            for (j in 1..b.length) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                curr[j] = minOf(
+                    curr[j - 1] + 1,
+                    prev[j] + 1,
+                    prev[j - 1] + cost
+                )
+            }
+            System.arraycopy(curr, 0, prev, 0, prev.size)
+        }
+        return prev[b.length]
+    }
+}

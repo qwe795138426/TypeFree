@@ -1,0 +1,1445 @@
+package com.typefree.ime.ui.components
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.unit.dp
+
+object TypeFreeIcons {
+
+    /**
+     * TypeFree T-Wing brand mark (Concept B): architectural T-stem + sweeping acoustic wing + key dot.
+     */
+    val LogoMark: ImageVector by lazy {
+        ImageVector.Builder("LogoMark", 24.dp, 24.dp, 24f, 24f).apply {
+            // Sweeping acoustic wing top bar
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.4f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(4.2f, 8.2f)
+                curveTo(7.4f, 8.2f, 10.6f, 8.2f, 13.4f, 7.6f)
+                curveTo(16.6f, 6.9f, 18.6f, 5.7f, 20.2f, 4.1f)
+            }
+            // Secondary echo arc
+            path(
+                stroke = SolidColor(Color.White),
+                strokeAlpha = 0.78f,
+                strokeLineWidth = 1.55f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(15.2f, 10.6f)
+                curveTo(17.4f, 10.1f, 19.0f, 9.0f, 20.2f, 7.6f)
+            }
+            // Architectural T-stem
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.7f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(11.6f, 10.6f)
+                lineTo(11.6f, 19.4f)
+            }
+            // Tactile key dot
+            path(fill = SolidColor(Color.White)) {
+                moveTo(6.2f, 11.4f)
+                arcTo(1.35f, 1.35f, 0f, true, true, 6.19f, 11.4f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Signature 7-element symmetrical TypeFree Voice Waveform (`· | ||| | ·`)
+     * used on the Voice Bubble (`bubble_hero_light.png`), top mode switcher, and active recording circle.
+     */
+    val VoiceWaveform: ImageVector by lazy {
+        ImageVector.Builder("VoiceWaveform", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.15f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                // Left dot
+                moveTo(3.2f, 11.9f)
+                lineTo(3.2f, 12.1f)
+                // Left outer bar
+                moveTo(6.4f, 8.8f)
+                lineTo(6.4f, 15.2f)
+                // Left inner bar
+                moveTo(9.3f, 7.2f)
+                lineTo(9.3f, 16.8f)
+                // Center tall bar
+                moveTo(12f, 4.5f)
+                lineTo(12f, 19.5f)
+                // Right inner bar
+                moveTo(14.7f, 7.2f)
+                lineTo(14.7f, 16.8f)
+                // Right outer bar
+                moveTo(17.6f, 8.8f)
+                lineTo(17.6f, 15.2f)
+                // Right dot
+                moveTo(20.8f, 11.9f)
+                lineTo(20.8f, 12.1f)
+            }
+        }.build()
+    }
+
+    /**
+     * Authentic TypeFree bottom-left "Help me write / Speak to edit" Voice-Pen icon (`||` + diagonal pen).
+     */
+    val VoicePen: ImageVector by lazy {
+        ImageVector.Builder("VoicePen", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Mini voice bars on upper-left
+                moveTo(4.5f, 8.5f)
+                lineTo(4.5f, 12.5f)
+                moveTo(7.8f, 6.2f)
+                lineTo(7.8f, 14.8f)
+                moveTo(11.1f, 8.2f)
+                lineTo(11.1f, 11.2f)
+                // Diagonal pen nib on lower-right
+                moveTo(17.8f, 6.8f)
+                lineTo(20.2f, 9.2f)
+                lineTo(12.2f, 17.2f)
+                lineTo(9.2f, 17.8f)
+                lineTo(9.8f, 14.8f)
+                close()
+            }
+        }.build()
+    }
+
+    /**
+     * Clean full-bleed iOS-style monoline writing pen + baseline stroke (`✍️`) for TopBar Help Write / Rewrite.
+     */
+    val EditPen: ImageVector by lazy {
+        ImageVector.Builder("EditPen", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.95f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Sleek 45-degree pen body & nib filling 3.8..20.2 viewport
+                moveTo(16.2f, 3.8f)
+                lineTo(20.0f, 7.6f)
+                lineTo(8.6f, 19.0f)
+                lineTo(4.0f, 20.0f)
+                lineTo(5.0f, 15.4f)
+                close()
+                // Pen collar band
+                moveTo(13.7f, 6.3f)
+                lineTo(17.5f, 10.1f)
+                // Crisp writing baseline on lower right
+                moveTo(13.2f, 20.0f)
+                lineTo(20.2f, 20.0f)
+            }
+        }.build()
+    }
+
+    /**
+     * Clean monoline Keyboard-Hide icon (compact rounded keyboard outline + downward chevron `∨`)
+     * aligned with iOS `keyboard.chevron.compact.down` for TopBar far-right dismiss button.
+     */
+    val KeyboardHide: ImageVector by lazy {
+        ImageVector.Builder("KeyboardHide", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Rounded keyboard frame (x=3.2..20.8, y=3.8..14.2)
+                moveTo(5.4f, 3.8f)
+                lineTo(18.6f, 3.8f)
+                curveTo(19.8f, 3.8f, 20.8f, 4.8f, 20.8f, 6.0f)
+                lineTo(20.8f, 12.0f)
+                curveTo(20.8f, 13.2f, 19.8f, 14.2f, 18.6f, 14.2f)
+                lineTo(5.4f, 14.2f)
+                curveTo(4.2f, 14.2f, 3.2f, 13.2f, 3.2f, 12.0f)
+                lineTo(3.2f, 6.0f)
+                curveTo(3.2f, 4.8f, 4.2f, 3.8f, 5.4f, 3.8f)
+                close()
+                // Key row dots & spacebar
+                moveTo(7.0f, 7.4f)
+                lineTo(7.3f, 7.4f)
+                moveTo(12.0f, 7.4f)
+                lineTo(12.3f, 7.4f)
+                moveTo(17.0f, 7.4f)
+                lineTo(17.3f, 7.4f)
+                moveTo(8.5f, 11.0f)
+                lineTo(15.5f, 11.0f)
+                // Downward dismiss chevron below keyboard
+                moveTo(8.5f, 17.3f)
+                lineTo(12.0f, 20.6f)
+                lineTo(15.5f, 17.3f)
+            }
+        }.build()
+    }
+
+    /**
+     * Translate / Multi-language (`文A`) icon.
+     */
+    val Translate: ImageVector by lazy {
+        ImageVector.Builder("Translate", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Upper-left CJK character strokes
+                moveTo(3.5f, 6f)
+                lineTo(12.5f, 6f)
+                moveTo(8f, 3.5f)
+                lineTo(8f, 6f)
+                moveTo(10.8f, 6f)
+                curveTo(10.2f, 9.8f, 7.8f, 12.8f, 4f, 14.5f)
+                moveTo(5.8f, 8.2f)
+                curveTo(7.2f, 10.5f, 9.2f, 12.4f, 11.8f, 13.8f)
+                // Lower-right Latin 'A'
+                moveTo(13.2f, 20f)
+                lineTo(16.8f, 11.2f)
+                lineTo(20.4f, 20f)
+                moveTo(14.3f, 17.4f)
+                lineTo(19.3f, 17.4f)
+            }
+        }.build()
+    }
+
+    val ChevronDown: ImageVector by lazy {
+        ImageVector.Builder("ChevronDown", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 9.5f)
+                lineTo(12f, 15.5f)
+                lineTo(18f, 9.5f)
+            }
+        }.build()
+    }
+
+    val ChevronLeft: ImageVector by lazy {
+        ImageVector.Builder("ChevronLeft", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(15f, 6f)
+                lineTo(9f, 12f)
+                lineTo(15f, 18f)
+            }
+        }.build()
+    }
+
+    val KeyboardGrid: ImageVector by lazy {
+        ImageVector.Builder("KeyboardGrid", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 6f)
+                lineTo(21f, 6f)
+                lineTo(21f, 18f)
+                lineTo(3f, 18f)
+                close()
+                moveTo(7f, 10f)
+                lineTo(7.2f, 10f)
+                moveTo(12f, 10f)
+                lineTo(12.2f, 10f)
+                moveTo(17f, 10f)
+                lineTo(17.2f, 10f)
+                moveTo(8f, 14.5f)
+                lineTo(16f, 14.5f)
+            }
+        }.build()
+    }
+
+    val Close: ImageVector by lazy {
+        ImageVector.Builder("Close", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(7f, 7f)
+                lineTo(17f, 17f)
+                moveTo(17f, 7f)
+                lineTo(7f, 17f)
+            }
+        }.build()
+    }
+
+    val BubbleOverlay: ImageVector by lazy {
+        ImageVector.Builder("BubbleOverlay", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(12f, 3f)
+                arcTo(9f, 9f, 0f, true, true, 11.99f, 3f)
+                close()
+                moveTo(8.5f, 10.5f)
+                lineTo(8.5f, 13.5f)
+                moveTo(12f, 8f)
+                lineTo(12f, 16f)
+                moveTo(15.5f, 10.5f)
+                lineTo(15.5f, 13.5f)
+            }
+        }.build()
+    }
+
+    val Mic: ImageVector by lazy {
+        ImageVector.Builder("Mic", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 14f)
+                curveTo(13.66f, 14f, 15f, 12.66f, 15f, 11f)
+                lineTo(15f, 5f)
+                curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f)
+                curveTo(10.34f, 2f, 9f, 3.34f, 9f, 5f)
+                lineTo(9f, 11f)
+                curveTo(9f, 12.66f, 10.34f, 14f, 12f, 14f)
+                close()
+                moveTo(17f, 11f)
+                curveTo(17f, 13.76f, 14.76f, 16f, 12f, 16f)
+                curveTo(9.24f, 16f, 7f, 13.76f, 7f, 11f)
+                lineTo(5f, 11f)
+                curveTo(5f, 14.53f, 7.61f, 17.43f, 11f, 17.92f)
+                lineTo(11f, 21f)
+                lineTo(13f, 21f)
+                lineTo(13f, 17.92f)
+                curveTo(16.39f, 17.43f, 19f, 14.53f, 19f, 11f)
+                lineTo(17f, 11f)
+                close()
+            }
+        }.build()
+    }
+
+    val Sparkles: ImageVector by lazy {
+        ImageVector.Builder("Sparkles", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(11f, 2f)
+                lineTo(12.8f, 7.2f)
+                lineTo(18f, 9f)
+                lineTo(12.8f, 10.8f)
+                lineTo(11f, 16f)
+                lineTo(9.2f, 10.8f)
+                lineTo(4f, 9f)
+                lineTo(9.2f, 7.2f)
+                close()
+                moveTo(18.5f, 14f)
+                lineTo(19.4f, 16.6f)
+                lineTo(22f, 17.5f)
+                lineTo(19.4f, 18.4f)
+                lineTo(18.5f, 21f)
+                lineTo(17.6f, 18.4f)
+                lineTo(15f, 17.5f)
+                lineTo(17.6f, 16.6f)
+                close()
+            }
+        }.build()
+    }
+
+    val Globe: ImageVector by lazy {
+        ImageVector.Builder("Globe", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 2f)
+                arcTo(10f, 10f, 0f, true, true, 11.99f, 2f)
+                close()
+                moveTo(2f, 12f)
+                lineTo(22f, 12f)
+                moveTo(12f, 2f)
+                curveTo(15f, 5.5f, 16f, 8.8f, 16f, 12f)
+                curveTo(16f, 15.2f, 15f, 18.5f, 12f, 22f)
+                curveTo(9f, 18.5f, 8f, 15.2f, 8f, 12f)
+                curveTo(8f, 8.8f, 9f, 5.5f, 12f, 2f)
+            }
+        }.build()
+    }
+
+    val Backspace: ImageVector by lazy {
+        ImageVector.Builder("Backspace", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(21f, 5f)
+                lineTo(9f, 5f)
+                lineTo(3f, 12f)
+                lineTo(9f, 19f)
+                lineTo(21f, 19f)
+                close()
+                moveTo(16f, 9.5f)
+                lineTo(11f, 14.5f)
+                moveTo(11f, 9.5f)
+                lineTo(16f, 14.5f)
+            }
+        }.build()
+    }
+
+    val Undo: ImageVector by lazy {
+        ImageVector.Builder("Undo", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 14f)
+                lineTo(4f, 9f)
+                lineTo(9f, 4f)
+                moveTo(4f, 9f)
+                lineTo(14.5f, 9f)
+                curveTo(17.5f, 9f, 20f, 11.5f, 20f, 14.5f)
+                curveTo(20f, 17.5f, 17.5f, 20f, 14.5f, 20f)
+                lineTo(11f, 20f)
+            }
+        }.build()
+    }
+
+    val ReturnEnter: ImageVector by lazy {
+        ImageVector.Builder("ReturnEnter", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(19f, 6f)
+                lineTo(19f, 13f)
+                lineTo(5f, 13f)
+                moveTo(9f, 9f)
+                lineTo(5f, 13f)
+                lineTo(9f, 17f)
+            }
+        }.build()
+    }
+
+    val History: ImageVector by lazy {
+        ImageVector.Builder("History", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 12f)
+                arcTo(9f, 9f, 0f, true, false, 6f, 5.3f)
+                lineTo(3f, 8f)
+                moveTo(3f, 3f)
+                lineTo(3f, 8f)
+                lineTo(8f, 8f)
+                moveTo(12f, 7f)
+                lineTo(12f, 12f)
+                lineTo(15.5f, 14f)
+            }
+        }.build()
+    }
+
+    val Tune: ImageVector by lazy {
+        ImageVector.Builder("Tune", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(4f, 6f)
+                lineTo(20f, 6f)
+                moveTo(4f, 12f)
+                lineTo(20f, 12f)
+                moveTo(4f, 18f)
+                lineTo(20f, 18f)
+                moveTo(9f, 4f)
+                lineTo(9f, 8f)
+                moveTo(15f, 10f)
+                lineTo(15f, 14f)
+                moveTo(11f, 16f)
+                lineTo(11f, 20f)
+            }
+        }.build()
+    }
+
+    val Book: ImageVector by lazy {
+        ImageVector.Builder("Book", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 19.5f)
+                curveTo(4f, 18.1f, 5.1f, 17f, 6.5f, 17f)
+                lineTo(20f, 17f)
+                moveTo(6.5f, 2f)
+                lineTo(20f, 2f)
+                lineTo(20f, 22f)
+                lineTo(6.5f, 22f)
+                curveTo(5.1f, 22f, 4f, 20.9f, 4f, 19.5f)
+                lineTo(4f, 4.5f)
+                curveTo(4f, 3.1f, 5.1f, 2f, 6.5f, 2f)
+                close()
+            }
+        }.build()
+    }
+
+    val Copy: ImageVector by lazy {
+        ImageVector.Builder("Copy", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+                pathFillType = PathFillType.NonZero
+            ) {
+                moveTo(9f, 9f)
+                lineTo(20f, 9f)
+                lineTo(20f, 20f)
+                lineTo(9f, 20f)
+                close()
+                moveTo(5f, 15f)
+                lineTo(4f, 15f)
+                lineTo(4f, 4f)
+                lineTo(15f, 4f)
+                lineTo(15f, 5f)
+            }
+        }.build()
+    }
+
+    val Eye: ImageVector by lazy {
+        ImageVector.Builder("Eye", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(2f, 12f)
+                curveTo(4.5f, 7f, 8f, 5f, 12f, 5f)
+                curveTo(16f, 5f, 19.5f, 7f, 22f, 12f)
+                curveTo(19.5f, 17f, 16f, 19f, 12f, 19f)
+                curveTo(8f, 19f, 4.5f, 17f, 2f, 12f)
+                close()
+                moveTo(12f, 9f)
+                arcTo(3f, 3f, 0f, true, true, 11.99f, 9f)
+                close()
+            }
+        }.build()
+    }
+
+    val EyeOff: ImageVector by lazy {
+        ImageVector.Builder("EyeOff", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3f, 3f)
+                lineTo(21f, 21f)
+                moveTo(10.5f, 6.2f)
+                curveTo(11f, 6.07f, 11.5f, 6f, 12f, 6f)
+                curveTo(16f, 6f, 19.5f, 8f, 22f, 12f)
+                curveTo(21.1f, 13.6f, 20f, 15f, 18.7f, 16f)
+                moveTo(6.5f, 8.2f)
+                curveTo(4.7f, 9.2f, 3.2f, 10.5f, 2f, 12f)
+                curveTo(4.5f, 16f, 8f, 18f, 12f, 18f)
+                curveTo(13.6f, 18f, 15.1f, 17.6f, 16.5f, 17f)
+            }
+        }.build()
+    }
+
+    val Clipboard: ImageVector by lazy {
+        ImageVector.Builder("Clipboard", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Top clip clasp
+                moveTo(9f, 3.5f)
+                lineTo(15f, 3.5f)
+                lineTo(15f, 6.5f)
+                lineTo(9f, 6.5f)
+                close()
+                // Board outline
+                moveTo(9f, 5f)
+                lineTo(6f, 5f)
+                curveTo(5.17f, 5f, 4.5f, 5.67f, 4.5f, 6.5f)
+                lineTo(4.5f, 19.5f)
+                curveTo(4.5f, 20.33f, 5.17f, 21f, 6f, 21f)
+                lineTo(18f, 21f)
+                curveTo(18.83f, 21f, 19.5f, 20.33f, 19.5f, 19.5f)
+                lineTo(19.5f, 6.5f)
+                curveTo(19.5f, 5.67f, 18.83f, 5f, 18f, 5f)
+                lineTo(15f, 5f)
+                // Content lines
+                moveTo(8.5f, 11f)
+                lineTo(15.5f, 11f)
+                moveTo(8.5f, 15f)
+                lineTo(13.5f, 15f)
+            }
+        }.build()
+    }
+
+    val Pin: ImageVector by lazy {
+        ImageVector.Builder("Pin", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 4f)
+                lineTo(15f, 4f)
+                lineTo(14f, 10.5f)
+                lineTo(17.5f, 13.5f)
+                lineTo(6.5f, 13.5f)
+                lineTo(10f, 10.5f)
+                close()
+                moveTo(12f, 13.5f)
+                lineTo(12f, 20.5f)
+            }
+        }.build()
+    }
+
+    val Trash: ImageVector by lazy {
+        ImageVector.Builder("Trash", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 6.5f)
+                lineTo(20f, 6.5f)
+                moveTo(9.5f, 6.5f)
+                lineTo(9.5f, 4f)
+                lineTo(14.5f, 4f)
+                lineTo(14.5f, 6.5f)
+                moveTo(6.5f, 6.5f)
+                lineTo(7.5f, 20f)
+                lineTo(16.5f, 20f)
+                lineTo(17.5f, 6.5f)
+                moveTo(10.5f, 10.5f)
+                lineTo(10.5f, 16.5f)
+                moveTo(13.5f, 10.5f)
+                lineTo(13.5f, 16.5f)
+            }
+        }.build()
+    }
+
+    val Plus: ImageVector by lazy {
+        ImageVector.Builder("Plus", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(12f, 5f)
+                lineTo(12f, 19f)
+                moveTo(5f, 12f)
+                lineTo(19f, 12f)
+            }
+        }.build()
+    }
+
+    val ShiftOff: ImageVector by lazy {
+        ImageVector.Builder("ShiftOff", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 4f)
+                lineTo(20.5f, 12.8f)
+                lineTo(15.6f, 12.8f)
+                lineTo(15.6f, 19.8f)
+                lineTo(8.4f, 19.8f)
+                lineTo(8.4f, 12.8f)
+                lineTo(3.5f, 12.8f)
+                close()
+            }
+        }.build()
+    }
+
+    val ShiftOnce: ImageVector by lazy {
+        ImageVector.Builder("ShiftOnce", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 4f)
+                lineTo(20.5f, 12.8f)
+                lineTo(15.6f, 12.8f)
+                lineTo(15.6f, 19.8f)
+                lineTo(8.4f, 19.8f)
+                lineTo(8.4f, 12.8f)
+                lineTo(3.5f, 12.8f)
+                close()
+            }
+        }.build()
+    }
+
+    val ShiftCapsLock: ImageVector by lazy {
+        ImageVector.Builder("ShiftCapsLock", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(12f, 3.2f)
+                lineTo(20.5f, 11.6f)
+                lineTo(15.6f, 11.6f)
+                lineTo(15.6f, 17.2f)
+                lineTo(8.4f, 17.2f)
+                lineTo(8.4f, 11.6f)
+                lineTo(3.5f, 11.6f)
+                close()
+            }
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round
+            ) {
+                moveTo(8.4f, 20.6f)
+                lineTo(15.6f, 20.6f)
+            }
+        }.build()
+    }
+
+    /** Four-point sparkle star with micro companion star for AI Copilot / Smart Actions. */
+    val CopilotStar: ImageVector by lazy {
+        ImageVector.Builder("CopilotStar", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 3.5f)
+                lineTo(13.1f, 8.9f)
+                lineTo(18.5f, 11f)
+                lineTo(13.1f, 13.1f)
+                lineTo(11f, 18.5f)
+                lineTo(8.9f, 13.1f)
+                lineTo(3.5f, 11f)
+                lineTo(8.9f, 8.9f)
+                close()
+                // Companion mini star
+                moveTo(18.5f, 15.5f)
+                lineTo(18.5f, 20.5f)
+                moveTo(16f, 18f)
+                lineTo(21f, 18f)
+            }
+        }.build()
+    }
+
+    /** Monochrome incognito mask/glasses icon replacing 🕵️ emoji. */
+    val IncognitoMask: ImageVector by lazy {
+        ImageVector.Builder("IncognitoMask", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Hat brim
+                moveTo(3f, 10.5f)
+                lineTo(21f, 10.5f)
+                // Hat crown
+                moveTo(6.5f, 10.5f)
+                lineTo(8.2f, 5f)
+                lineTo(15.8f, 5f)
+                lineTo(17.5f, 10.5f)
+                // Left lens
+                moveTo(9.5f, 16f)
+                curveTo(9.5f, 17.66f, 8.16f, 19f, 6.5f, 19f)
+                curveTo(4.84f, 19f, 3.5f, 17.66f, 3.5f, 16f)
+                curveTo(3.5f, 14.34f, 4.84f, 13f, 6.5f, 13f)
+                curveTo(8.16f, 13f, 9.5f, 14.34f, 9.5f, 16f)
+                // Right lens
+                moveTo(20.5f, 16f)
+                curveTo(20.5f, 17.66f, 19.16f, 19f, 17.5f, 19f)
+                curveTo(15.84f, 19f, 14.5f, 17.66f, 14.5f, 16f)
+                curveTo(14.5f, 14.34f, 15.84f, 13f, 17.5f, 13f)
+                curveTo(19.16f, 13f, 20.5f, 14.34f, 20.5f, 16f)
+                // Bridge
+                moveTo(9.5f, 15.6f)
+                lineTo(14.5f, 15.6f)
+            }
+        }.build()
+    }
+
+    /** Monochrome screen context viewfinder frame replacing 📸 emoji. */
+    val ScreenContext: ImageVector by lazy {
+        ImageVector.Builder("ScreenContext", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Top-left corner
+                moveTo(4f, 8.5f)
+                lineTo(4f, 5.5f)
+                curveTo(4f, 4.67f, 4.67f, 4f, 5.5f, 4f)
+                lineTo(8.5f, 4f)
+                // Top-right corner
+                moveTo(15.5f, 4f)
+                lineTo(18.5f, 4f)
+                curveTo(19.33f, 4f, 20f, 4.67f, 20f, 5.5f)
+                lineTo(20f, 8.5f)
+                // Bottom-right corner
+                moveTo(20f, 15.5f)
+                lineTo(20f, 18.5f)
+                curveTo(20f, 19.33f, 19.33f, 20f, 18.5f, 20f)
+                lineTo(15.5f, 20f)
+                // Bottom-left corner
+                moveTo(8.5f, 20f)
+                lineTo(5.5f, 20f)
+                curveTo(4.67f, 20f, 4f, 19.33f, 4f, 18.5f)
+                lineTo(4f, 15.5f)
+                // Center context lines
+                moveTo(8.5f, 10f)
+                lineTo(15.5f, 10f)
+                moveTo(8.5f, 14f)
+                lineTo(13f, 14f)
+            }
+        }.build()
+    }
+
+    /** Monochrome low-amplitude whisper acoustic wave replacing 🤫 emoji. */
+    val WhisperWave: ImageVector by lazy {
+        ImageVector.Builder("WhisperWave", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Soft wave bars
+                moveTo(4.5f, 11f)
+                lineTo(4.5f, 13f)
+                moveTo(8.2f, 8.5f)
+                lineTo(8.2f, 15.5f)
+                moveTo(12f, 6.5f)
+                lineTo(12f, 17.5f)
+                moveTo(15.8f, 9f)
+                lineTo(15.8f, 15f)
+                moveTo(19.5f, 11f)
+                lineTo(19.5f, 13f)
+            }
+        }.build()
+    }
+
+    /** Monochrome token segmentation / word split icon replacing 💥 emoji. */
+    val SplitWord: ImageVector by lazy {
+        ImageVector.Builder("SplitWord", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Left chip
+                moveTo(9.5f, 7f)
+                lineTo(5f, 7f)
+                curveTo(4.17f, 7f, 3.5f, 7.67f, 3.5f, 8.5f)
+                lineTo(3.5f, 15.5f)
+                curveTo(3.5f, 16.33f, 4.17f, 17f, 5f, 17f)
+                lineTo(9.5f, 17f)
+                // Right chip
+                moveTo(14.5f, 7f)
+                lineTo(19f, 7f)
+                curveTo(19.83f, 7f, 20.5f, 7.67f, 20.5f, 8.5f)
+                lineTo(20.5f, 15.5f)
+                curveTo(20.5f, 16.33f, 19.83f, 17f, 19f, 17f)
+                lineTo(14.5f, 17f)
+                // Center split divider
+                moveTo(12f, 4.5f)
+                lineTo(12f, 19.5f)
+            }
+        }.build()
+    }
+
+    /** Monochrome hash / verification code icon replacing 🔢 emoji. */
+    val HashCode: ImageVector by lazy {
+        ImageVector.Builder("HashCode", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5f, 9f)
+                lineTo(19f, 9f)
+                moveTo(5f, 15f)
+                lineTo(19f, 15f)
+                moveTo(10f, 4.5f)
+                lineTo(8.5f, 19.5f)
+                moveTo(15.5f, 4.5f)
+                lineTo(14f, 19.5f)
+            }
+        }.build()
+    }
+
+    /** Monochrome parcel / tracking code box icon replacing 📦 emoji. */
+    val PackageBox: ImageVector by lazy {
+        ImageVector.Builder("PackageBox", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3.5f)
+                lineTo(20f, 8f)
+                lineTo(20f, 16f)
+                lineTo(12f, 20.5f)
+                lineTo(4f, 16f)
+                lineTo(4f, 8f)
+                close()
+                moveTo(4f, 8f)
+                lineTo(12f, 12.5f)
+                lineTo(20f, 8f)
+                moveTo(12f, 12.5f)
+                lineTo(12f, 20.5f)
+            }
+        }.build()
+    }
+
+    /** Monochrome magnifying glass icon replacing 🔍 emoji in Ask AI pill. */
+    val Search: ImageVector by lazy {
+        ImageVector.Builder("Search", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(11f, 4.5f)
+                arcTo(6.5f, 6.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 11f, 17.5f)
+                arcTo(6.5f, 6.5f, 0f, isMoreThanHalf = true, isPositiveArc = false, 11f, 4.5f)
+                moveTo(16f, 16f)
+                lineTo(20.2f, 20.2f)
+            }
+        }.build()
+    }
+
+    /** Unmistakable Import-into-Tray icon (downward arrow into rounded open tray) for Scan/Import entry. */
+    val TrayImport: ImageVector by lazy {
+        ImageVector.Builder("TrayImport", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Open U-shaped import tray at bottom
+                moveTo(4f, 14.5f)
+                lineTo(4f, 18.2f)
+                curveTo(4f, 19.4f, 5.0f, 20.4f, 6.2f, 20.4f)
+                lineTo(17.8f, 20.4f)
+                curveTo(19.0f, 20.4f, 20f, 19.4f, 20f, 18.2f)
+                lineTo(20f, 14.5f)
+                // Downward arrow stem & chevron pointing into tray
+                moveTo(12f, 3.6f)
+                lineTo(12f, 14.8f)
+                moveTo(7.8f, 10.6f)
+                lineTo(12f, 14.8f)
+                lineTo(16.2f, 10.6f)
+            }
+        }.build()
+    }
+
+    /** Symmetric Export-from-Tray icon (upward arrow out of rounded open tray) paired with [TrayImport]. */
+    val TrayExport: ImageVector by lazy {
+        ImageVector.Builder("TrayExport", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Open U-shaped tray at bottom
+                moveTo(4f, 14.5f)
+                lineTo(4f, 18.2f)
+                curveTo(4f, 19.4f, 5.0f, 20.4f, 6.2f, 20.4f)
+                lineTo(17.8f, 20.4f)
+                curveTo(19.0f, 20.4f, 20f, 19.4f, 20f, 18.2f)
+                lineTo(20f, 14.5f)
+                // Upward arrow stem & chevron lifting out of tray
+                moveTo(12f, 14.8f)
+                lineTo(12f, 3.6f)
+                moveTo(7.8f, 7.8f)
+                lineTo(12f, 3.6f)
+                lineTo(16.2f, 7.8f)
+            }
+        }.build()
+    }
+
+    /** Crisp horizontal three-dot overflow icon for secondary card menus. */
+    val MoreHoriz: ImageVector by lazy {
+        ImageVector.Builder("MoreHoriz", 24.dp, 24.dp, 24f, 24f).apply {
+            path(fill = SolidColor(Color.White)) {
+                moveTo(6.0f, 10.3f)
+                arcTo(1.7f, 1.7f, 0f, true, true, 5.99f, 10.3f)
+                close()
+                moveTo(12.0f, 10.3f)
+                arcTo(1.7f, 1.7f, 0f, true, true, 11.99f, 10.3f)
+                close()
+                moveTo(18.0f, 10.3f)
+                arcTo(1.7f, 1.7f, 0f, true, true, 17.99f, 10.3f)
+                close()
+            }
+        }.build()
+    }
+
+    /** Clean stroke artist palette icon for Keyboard Themes (replaces colored emoji). */
+    val Palette: ImageVector by lazy {
+        ImageVector.Builder("Palette", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 3.5f)
+                curveTo(7.1f, 3.5f, 3.5f, 7.1f, 3.5f, 11.8f)
+                curveTo(3.5f, 16.5f, 7.3f, 20.5f, 11.8f, 20.5f)
+                curveTo(13.3f, 20.5f, 14.4f, 19.4f, 14.4f, 18.0f)
+                curveTo(14.4f, 17.3f, 14.1f, 16.7f, 13.8f, 16.2f)
+                curveTo(13.5f, 15.7f, 13.8f, 14.8f, 14.8f, 14.8f)
+                lineTo(16.5f, 14.8f)
+                curveTo(18.9f, 14.8f, 20.5f, 13.0f, 20.5f, 10.6f)
+                curveTo(20.5f, 6.6f, 16.7f, 3.5f, 12f, 3.5f)
+                close()
+            }
+            path(fill = SolidColor(Color.White)) {
+                moveTo(8.5f, 10.2f)
+                arcTo(1.1f, 1.1f, 0f, true, true, 8.49f, 10.2f)
+                close()
+                moveTo(12.0f, 7.8f)
+                arcTo(1.1f, 1.1f, 0f, true, true, 11.99f, 7.8f)
+                close()
+                moveTo(15.7f, 10.0f)
+                arcTo(1.1f, 1.1f, 0f, true, true, 15.69f, 10.0f)
+                close()
+            }
+        }.build()
+    }
+
+    /** Clean minimalist smiley face icon for Emoji. */
+    val EmojiSmile: ImageVector by lazy {
+        ImageVector.Builder("EmojiSmile", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(20.2f, 12f)
+                arcTo(8.2f, 8.2f, 0f, true, true, 20.19f, 11.9f)
+                close()
+                moveTo(8.8f, 14.3f)
+                curveTo(9.6f, 15.6f, 10.7f, 16.2f, 12f, 16.2f)
+                curveTo(13.3f, 16.2f, 14.4f, 15.6f, 15.2f, 14.3f)
+            }
+            path(fill = SolidColor(Color.White)) {
+                moveTo(9.3f, 9.8f)
+                arcTo(1.1f, 1.1f, 0f, true, true, 9.29f, 9.8f)
+                close()
+                moveTo(14.7f, 9.8f)
+                arcTo(1.1f, 1.1f, 0f, true, true, 14.69f, 9.8f)
+                close()
+            }
+        }.build()
+    }
+
+    /** Clean monoline `#` + `%` symbol mark for standalone Symbols panel & TopBar shortcut. */
+    val SymbolsMark: ImageVector by lazy {
+        ImageVector.Builder("SymbolsMark", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.85f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Upper-left `#`
+                moveTo(6.3f, 3.8f)
+                lineTo(5.5f, 11.8f)
+                moveTo(9.8f, 3.8f)
+                lineTo(9.0f, 11.8f)
+                moveTo(3.8f, 6.4f)
+                lineTo(11.4f, 6.4f)
+                moveTo(3.5f, 9.4f)
+                lineTo(11.1f, 9.4f)
+                // Lower-right `%` slash
+                moveTo(13.2f, 19.8f)
+                lineTo(19.8f, 13.2f)
+            }
+            path(fill = SolidColor(Color.White)) {
+                // `%` upper-left dot
+                moveTo(14.3f, 14.2f)
+                arcTo(1.2f, 1.2f, 0f, true, true, 14.29f, 14.2f)
+                close()
+                // `%` lower-right dot
+                moveTo(18.9f, 18.8f)
+                arcTo(1.2f, 1.2f, 0f, true, true, 18.89f, 18.8f)
+                close()
+            }
+        }.build()
+    }
+
+    /** Dual overlapping character cards with swap cue for Simplified/Traditional toggle. */
+    val TradSimp: ImageVector by lazy {
+        ImageVector.Builder("TradSimp", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.95f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Top-left card
+                moveTo(4.2f, 5.2f)
+                lineTo(13.2f, 5.2f)
+                lineTo(13.2f, 13.6f)
+                lineTo(4.2f, 13.6f)
+                close()
+                // Character strokes inside top-left card ("文")
+                moveTo(8.7f, 6.8f)
+                lineTo(8.7f, 7.8f)
+                moveTo(6.3f, 8.2f)
+                lineTo(11.1f, 8.2f)
+                moveTo(10.3f, 8.2f)
+                lineTo(7.0f, 12.0f)
+                moveTo(7.2f, 8.8f)
+                lineTo(10.5f, 12.0f)
+                // Bottom-right overlapping card frame
+                moveTo(14.8f, 10.4f)
+                lineTo(19.8f, 10.4f)
+                lineTo(19.8f, 18.8f)
+                lineTo(10.8f, 18.8f)
+                lineTo(10.8f, 15.2f)
+                // Subtle "+" stroke inside bottom-right card
+                moveTo(15.3f, 13.0f)
+                lineTo(15.3f, 16.4f)
+                moveTo(13.6f, 14.7f)
+                lineTo(17.0f, 14.7f)
+            }
+        }.build()
+    }
+
+    /** Laptop monitor + base with center lightning bolt for LAN desktop compute toggle. */
+    val LaptopBolt: ImageVector by lazy {
+        ImageVector.Builder("LaptopBolt", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.95f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Laptop screen
+                moveTo(4.5f, 5.5f)
+                lineTo(19.5f, 5.5f)
+                lineTo(19.5f, 16.0f)
+                lineTo(4.5f, 16.0f)
+                close()
+                // Laptop base bar
+                moveTo(2.5f, 18.8f)
+                lineTo(21.5f, 18.8f)
+                // Lightning bolt inside screen
+                moveTo(12.6f, 7.6f)
+                lineTo(10.3f, 11.1f)
+                lineTo(13.2f, 11.1f)
+                lineTo(11.2f, 14.2f)
+            }
+        }.build()
+    }
+
+    /** Viewfinder corners + document scan lines for Snap Photo OCR to Desktop. */
+    val CameraScan: ImageVector by lazy {
+        ImageVector.Builder("CameraScan", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.95f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Four viewfinder corners
+                moveTo(4.5f, 8.5f)
+                lineTo(4.5f, 5.2f)
+                lineTo(7.8f, 5.2f)
+                moveTo(16.2f, 5.2f)
+                lineTo(19.5f, 5.2f)
+                lineTo(19.5f, 8.5f)
+                moveTo(19.5f, 15.5f)
+                lineTo(19.5f, 18.8f)
+                lineTo(16.2f, 18.8f)
+                moveTo(7.8f, 18.8f)
+                lineTo(4.5f, 18.8f)
+                lineTo(4.5f, 15.5f)
+                // Center text scan lines
+                moveTo(8.2f, 10.2f)
+                lineTo(15.8f, 10.2f)
+                moveTo(8.2f, 13.8f)
+                lineTo(13.6f, 13.8f)
+            }
+        }.build()
+    }
+
+    /** Crisp I-beam text cursor flanked by directional chevrons (`< I >`) for Text Edit mode. */
+    val TextCursorEdit: ImageVector by lazy {
+        ImageVector.Builder("TextCursorEdit", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.95f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Center I-beam cursor
+                moveTo(9.5f, 4.8f)
+                lineTo(14.5f, 4.8f)
+                moveTo(12f, 4.8f)
+                lineTo(12f, 19.2f)
+                moveTo(9.5f, 19.2f)
+                lineTo(14.5f, 19.2f)
+                // Left directional chevron
+                moveTo(6.8f, 9.2f)
+                lineTo(4.0f, 12.0f)
+                lineTo(6.8f, 14.8f)
+                // Right directional chevron
+                moveTo(17.2f, 9.2f)
+                lineTo(20.0f, 12.0f)
+                lineTo(17.2f, 14.8f)
+            }
+        }.build()
+    }
+
+    /** Four corner brackets framing text lines for Select All. */
+    val SelectAll: ImageVector by lazy {
+        ImageVector.Builder("SelectAll", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Four corner selection brackets
+                moveTo(4.2f, 8.2f)
+                lineTo(4.2f, 5.2f)
+                curveTo(4.2f, 4.65f, 4.65f, 4.2f, 5.2f, 4.2f)
+                lineTo(8.2f, 4.2f)
+
+                moveTo(15.8f, 4.2f)
+                lineTo(18.8f, 4.2f)
+                curveTo(19.35f, 4.2f, 19.8f, 4.65f, 19.8f, 5.2f)
+                lineTo(19.8f, 8.2f)
+
+                moveTo(19.8f, 15.8f)
+                lineTo(19.8f, 18.8f)
+                curveTo(19.8f, 19.35f, 19.35f, 19.8f, 18.8f, 19.8f)
+                lineTo(15.8f, 19.8f)
+
+                moveTo(8.2f, 19.8f)
+                lineTo(5.2f, 19.8f)
+                curveTo(4.65f, 19.8f, 4.2f, 19.35f, 4.2f, 18.8f)
+                lineTo(4.2f, 15.8f)
+
+                // Three centered text lines
+                moveTo(8.2f, 8.8f)
+                lineTo(15.8f, 8.8f)
+                moveTo(8.2f, 12.0f)
+                lineTo(15.8f, 12.0f)
+                moveTo(8.2f, 15.2f)
+                lineTo(13.6f, 15.2f)
+            }
+        }.build()
+    }
+
+    /** Crisp monochrome scissors icon for Cut. */
+    val Cut: ImageVector by lazy {
+        ImageVector.Builder("Cut", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Upper handle ring
+                moveTo(6.8f, 4.7f)
+                arcTo(2.3f, 2.3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 6.8f, 9.3f)
+                arcTo(2.3f, 2.3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 6.8f, 4.7f)
+                // Lower handle ring
+                moveTo(6.8f, 14.7f)
+                arcTo(2.3f, 2.3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 6.8f, 19.3f)
+                arcTo(2.3f, 2.3f, 0f, isMoreThanHalf = true, isPositiveArc = true, 6.8f, 14.7f)
+                // Crossed blades
+                moveTo(8.6f, 15.5f)
+                lineTo(19.5f, 5.5f)
+                moveTo(8.6f, 8.5f)
+                lineTo(19.5f, 18.5f)
+            }
+        }.build()
+    }
+
+    /** Clipboard + foreground document sheet icon for Paste. */
+    val Paste: ImageVector by lazy {
+        ImageVector.Builder("Paste", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.9f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Top clip clasp
+                moveTo(8.6f, 3.5f)
+                lineTo(14.8f, 3.5f)
+                lineTo(14.8f, 6.2f)
+                lineTo(8.6f, 6.2f)
+                close()
+                // Back clipboard frame
+                moveTo(8.6f, 4.8f)
+                lineTo(5.8f, 4.8f)
+                curveTo(5.0f, 4.8f, 4.4f, 5.4f, 4.4f, 6.2f)
+                lineTo(4.4f, 18.2f)
+                curveTo(4.4f, 19.0f, 5.0f, 19.6f, 5.8f, 19.6f)
+                lineTo(9.2f, 19.6f)
+                moveTo(14.8f, 4.8f)
+                lineTo(17.6f, 4.8f)
+                curveTo(18.4f, 4.8f, 19.0f, 5.4f, 19.0f, 6.2f)
+                lineTo(19.0f, 8.5f)
+                // Foreground pasted sheet
+                moveTo(11.4f, 10.6f)
+                lineTo(19.4f, 10.6f)
+                lineTo(19.4f, 20.4f)
+                lineTo(11.4f, 20.4f)
+                close()
+                moveTo(13.7f, 14.0f)
+                lineTo(17.1f, 14.0f)
+                moveTo(13.7f, 17.0f)
+                lineTo(16.2f, 17.0f)
+            }
+        }.build()
+    }
+
+    /** Jump-to-line-start icon (`|←`). */
+    val LineStart: ImageVector by lazy {
+        ImageVector.Builder("LineStart", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5.2f, 5.5f)
+                lineTo(5.2f, 18.5f)
+                moveTo(19.2f, 12.0f)
+                lineTo(9.0f, 12.0f)
+                moveTo(13.2f, 7.8f)
+                lineTo(9.0f, 12.0f)
+                lineTo(13.2f, 16.2f)
+            }
+        }.build()
+    }
+
+    /** Jump-to-line-end icon (`→|`). */
+    val LineEnd: ImageVector by lazy {
+        ImageVector.Builder("LineEnd", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(18.8f, 5.5f)
+                lineTo(18.8f, 18.5f)
+                moveTo(4.8f, 12.0f)
+                lineTo(15.0f, 12.0f)
+                moveTo(10.8f, 7.8f)
+                lineTo(15.0f, 12.0f)
+                lineTo(10.8f, 16.2f)
+            }
+        }.build()
+    }
+
+    val ChevronUp: ImageVector by lazy {
+        ImageVector.Builder("ChevronUp", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.1f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 14.5f)
+                lineTo(12f, 8.5f)
+                lineTo(18f, 14.5f)
+            }
+        }.build()
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        ImageVector.Builder("ChevronRight", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(9f, 6f)
+                lineTo(15f, 12f)
+                lineTo(9f, 18f)
+            }
+        }.build()
+    }
+
+    /** Selection range brackets + center I-beam icon for Text Edit center Select hub. */
+    val TextSelect: ImageVector by lazy {
+        ImageVector.Builder("TextSelect", 24.dp, 24.dp, 24f, 24f).apply {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 1.95f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                // Left selection bracket
+                moveTo(7.4f, 6.0f)
+                lineTo(4.8f, 6.0f)
+                lineTo(4.8f, 18.0f)
+                lineTo(7.4f, 18.0f)
+                // Right selection bracket
+                moveTo(16.6f, 6.0f)
+                lineTo(19.2f, 6.0f)
+                lineTo(19.2f, 18.0f)
+                lineTo(16.6f, 18.0f)
+                // Center I-beam
+                moveTo(10.0f, 7.6f)
+                lineTo(14.0f, 7.6f)
+                moveTo(12.0f, 7.6f)
+                lineTo(12.0f, 16.4f)
+                moveTo(10.0f, 16.4f)
+                lineTo(14.0f, 16.4f)
+            }
+        }.build()
+    }
+}

@@ -1,0 +1,81 @@
+# Built application files
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Files for the ART/Dalvik VM
+*.class
+
+# Java / JVM cache
+.gradle/
+.kotlin/
+build/
+**/build/
+
+# Local configuration file (sdk path, keys, etc)
+local.properties
+
+# Proguard / Dex files
+proguard/
+
+# Android Studio / IntelliJ IDEA
+*.iml
+.idea/
+.idea/libraries
+.idea/modules.xml
+.idea/workspace.xml
+.idea/caches
+.idea/navEditor.xml
+.idea/assetWizardSettings.xml
+
+# Keystore / Signing keys
+*.jks
+*.keystore
+keystore.properties
+
+# External native build folder generated in Android Studio 2.2+
+.externalNativeBuild
+.cxx
+
+# Google Services / Crashlytics
+google-services.json
+
+# OS specific files
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Release distribution folder (kept out of git tree)
+release/
+exports/
+
+# External offline AI dependencies fetched via scripts/fetch_offline_deps.sh
+app/libs/*.aar
+localai-native/src/main/cpp/llama.cpp/
+
+# Local private dictionaries & Rime backups (contains personal local tables)
+local_private/
+
+# Xiaohe exclusive flavor private Rime assets & precompiled binary tables (EULA strictly isolated)
+app/src/xiaohe/assets/rime/
+*.table.bin
+*.prism.bin
+*.reverse.bin
+*.brief.idx
+xiaohe_flypy_*.zip
+
+# Website built static output
+website/dist/
+
+# Log files
+*.log
+
+# QQ Bridge runtime secrets & OneBot session data
+scripts/qq-bridge/.env
+scripts/qq-bridge/appsettings.json
+scripts/qq-bridge/data/

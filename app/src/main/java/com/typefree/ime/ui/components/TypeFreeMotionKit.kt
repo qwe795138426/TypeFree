@@ -1,0 +1,704 @@
+package com.typefree.ime.ui.components
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.typefree.ime.ui.theme.TypeFreeEmerald
+
+/**
+ * Pure geometric G2-like continuous rounded corner (squircle-blended cubic Bézier outline).
+ * Each corner uses two symmetric cubic Bézier segments meeting at the 45° midpoint so
+ * curvature transitions smoothly from zero along every straight edge without kinks.
+ */
+data class ContinuousRoundedCornerShape(val radius: Dp) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density
+    ): Outline {
+        val w = size.width
+        val h = size.height
+        if (w <= 0f || h <= 0f) {
+            return Outline.Rectangle(size.toRect())
+        }
+        val radiusPx = with(density) { radius.toPx() }.coerceAtLeast(0f)
+        val halfW = w * 0.5f
+        val halfH = h * 0.5f
+        val r = minOf(radiusPx, halfW, halfH)
+        if (r <= 0.01f) {
+            return Outline.Rectangle(size.toRect())
+        }
+
+        // Extension beyond nominal radius r gives the soft G2 lead-in from straight segments.
+        val pX = minOf(r * 1.28f, halfW)
+        val pY = minOf(r * 1.28f, halfH)
+        // Midpoint at 45° inside each corner; c2 = 2 * m guarantees exact 45° tangent continuity.
+        val m = r * 0.285f
+        val c2 = 2f * m
+        val c1X = c2 + (pX - c2) * 0.55f
+        val c1Y = c2 + (pY - c2) * 0.55f
+
+        val path = Path().apply {
+            moveTo(pX, 0f)
+            // Top edge -> Top-right corner
+            lineTo(w - pX, 0f)
+            cubicTo(w - c1X, 0f, w - c2, 0f, w - m, m)
+            cubicTo(w, c2, w, c1Y, w, pY)
+            // Right edge -> Bottom-right corner
+            lineTo(w, h - pY)
+            cubicTo(w, h - c1Y, w, h - c2, w - m, h - m)
+            cubicTo(w - c2, h, w - c1X, h, w - pX, h)
+            // Bottom edge -> Bottom-left corner
+            lineTo(pX, h)
+            cubicTo(c1X, h, c2, h, m, h - m)
+            cubicTo(0f, h - c2, 0f, h - c1Y, 0f, h - pY)
+            // Left edge -> Top-left corner
+            lineTo(0f, pY)
+            cubicTo(0f, c1Y, 0f, c2, m, m)
+            cubicTo(c2, 0f, c1X, 0f, pX, 0f)
+            close()
+        }
+        return Outline.Generic(path)
+    }
+}
+
+/**
+ * Mechanical-style rolling counter that animates each digit vertically with spring physics
+ * while keeping punctuation/unit characters (`,`, `.`, `w`, `%`, etc.) rock-steady.
+ */
+@Composable
+fun RollingDigitCounter(
+    text: String,
+    style: TextStyle,
+    color: Color = Color.Unspecified,
+    fontWeight: FontWeight? = null,
+    modifier: Modifier = Modifier
+) {
+    var previousText by remember { mutableStateOf(text) }
+    val rollingUp = remember(text, previousText) {
+        val currentVal = extractNumericMagnitude(text)
+        val prevVal = extractNumericMagnitude(previousText)
+        currentVal >= prevVal
+    }
+    SideEffect {
+        previousText = text
+    }
+
+    val resolvedStyle = remember(style, fontWeight) {
+        style.copy(
+            fontWeight = fontWeight ?: style.fontWeight,
+            fontFeatureSettings = "tnum"
+        )
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        text.forEachIndexed { index, ch ->
+            // Key from the right so units/tens/hundreds columns remain aligned across length changes.
+            val columnKey = text.length - 1 - index
+            key(columnKey) {
+                if (ch.isDigit()) {
+                    AnimatedContent(
+                        targetState = ch,
+                        transitionSpec = {
+                            val direction = if (rollingUp) 1 else -1
+                            val slideSpec = tween<IntOffset>(320, easing = FastOutSlowInEasing)
+                            val fadeSpec = tween<Float>(240)
+                            val enter = slideInVertically(animationSpec = slideSpec) { height ->
+                                height * direction
+                            } + fadeIn(animationSpec = fadeSpec)
+                            val exit = slideOutVertically(animationSpec = slideSpec) { height ->
+                                -height * direction
+                            } + fadeOut(animationSpec = fadeSpec)
+                            (enter togetherWith exit).using(SizeTransform(clip = true))
+                        },
+                        label = "rollingDigit_$columnKey"
+                    ) { digit ->
+                        Text(
+                            text = digit.toString(),
+                            style = resolvedStyle,
+                            color = color,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                } else {
+                    Text(
+                        text = ch.toString(),
+                        style = resolvedStyle,
+                        color = color,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun extractNumericMagnitude(text: String): Double {
+    val cleaned = buildString {
+        text.forEach { c ->
+            if (c.isDigit() || c == '.') append(c)
+        }
+    }
+    val base = cleaned.toDoubleOrNull() ?: 0.0
+    return if (text.contains('w', ignoreCase = true)) base * 10_000.0 else base
+}
+
+/** Animate only the new pane: the previous pane may own a recorder or a settings observer. */
+@Composable
+internal fun Modifier.tabContentMotion(tab: Int): Modifier {
+    val previous = remember { mutableIntStateOf(tab) }
+    val progress = remember(tab) { Animatable(if (previous.intValue == tab) 1f else 0f) }
+    LaunchedEffect(tab) {
+        previous.intValue = tab
+        if (progress.value < 1f) progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+    }
+    return graphicsLayer {
+        alpha = 0.45f + 0.55f * progress.value
+        translationY = 6.dp.toPx() * (1f - progress.value)
+    }
+}
+
+/** Short panel transitions stay independent of the input and gesture timers. */
+internal object PanelMotion {
+    val enter = expandVertically(tween(260), expandFrom = Alignment.Top) + fadeIn(tween(210))
+    val exit = shrinkVertically(tween(210), shrinkTowards = Alignment.Top) + fadeOut(tween(170))
+}
+
+/** Segmented selector with a non-bouncing indicator. */
+@Composable
+fun SpringSegmentedControl(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
+) {
+    if (options.isEmpty()) return
+
+    val safeSelected = selectedIndex.coerceIn(0, options.lastIndex)
+    val controlHeight = if (compact) 38.dp else 48.dp
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
+    Box(
+        modifier = modifier
+            .height(controlHeight)
+            .clip(shape)
+            .background(if (compact) colors.surfaceVariant else Color.Transparent)
+            .padding(if (compact) 3.dp else 0.dp)
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val segmentWidth = maxWidth / options.size
+            val thumbOffset by animateDpAsState(
+                targetValue = segmentWidth * safeSelected,
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                label = "segmentOffset"
+            )
+            if (compact) {
+                Box(
+                    Modifier.offset(x = thumbOffset).width(segmentWidth).fillMaxHeight()
+                        .background(colors.primaryContainer, shape)
+                )
+            } else {
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(1.dp).background(colors.outlineVariant))
+                Box(
+                    Modifier.align(Alignment.BottomStart).offset(x = thumbOffset + segmentWidth * 0.25f)
+                        .width(segmentWidth * 0.5f).height(3.dp).background(colors.secondary, shape)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                options.forEachIndexed { index, label ->
+                    val isSelected = index == safeSelected
+                    val textColor by animateColorAsState(
+                        targetValue = if (isSelected) {
+                            if (compact) colors.onPrimaryContainer else colors.secondary
+                        } else {
+                            colors.onSurfaceVariant
+                        },
+                        animationSpec = tween(240),
+                        label = "segmentLabelColor_$index"
+                    )
+                    val interactionSource = remember { MutableInteractionSource() }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(shape)
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null
+                            ) {
+                                if (index != safeSelected) {
+                                    onSelect(index)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = if (compact) 11.5.sp else 13.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = textColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Immediate press with a softer, non-bouncing return.
+ */
+@Composable
+fun Modifier.springPressScale(
+    pressedScale: Float = 0.985f,
+    interactionSource: InteractionSource
+): Modifier {
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) pressedScale else 1f,
+        animationSpec = spring(
+            dampingRatio = 1f,
+            stiffness = if (isPressed) 850f else 350f
+        ),
+        label = "springPressScale"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+/**
+ * Soft horizontal alpha mask along the leading and trailing edges of horizontally scrollable rails.
+ */
+fun Modifier.horizontalFadeEdge(
+    startFadeWidth: Dp = 10.dp,
+    endFadeWidth: Dp = 18.dp
+): Modifier = this
+    .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+    .drawWithContent {
+        drawContent()
+        if (size.width <= 0f) return@drawWithContent
+        val startFrac = (startFadeWidth.toPx() / size.width).coerceIn(0f, 0.45f)
+        val endFrac = (endFadeWidth.toPx() / size.width).coerceIn(0f, 0.45f)
+        if (startFrac <= 0f && endFrac <= 0f) return@drawWithContent
+
+        val stops = buildList {
+            if (startFrac > 0f) {
+                add(0f to Color.Transparent)
+                add(startFrac to Color.Black)
+            } else {
+                add(0f to Color.Black)
+            }
+            if (endFrac > 0f) {
+                add((1f - endFrac).coerceAtLeast(startFrac) to Color.Black)
+                add(1f to Color.Transparent)
+            } else {
+                add(1f to Color.Black)
+            }
+        }.toTypedArray()
+
+        drawRect(
+            brush = Brush.horizontalGradient(colorStops = stops),
+            blendMode = BlendMode.DstIn
+        )
+    }
+
+/**
+ * Smooth critically-damped vertical expand/collapse container with synchronized fade.
+ * Uses deterministic easing curves (no underdamped spring bounce/hitch on collapse) and clips cleanly.
+ */
+@Composable
+fun SmoothDisclosure(
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    AnimatedVisibility(
+        visible = expanded,
+        modifier = modifier.fillMaxWidth(),
+        enter = expandVertically(tween(340), expandFrom = Alignment.Top) + fadeIn(tween(260)),
+        exit = shrinkVertically(tween(270), shrinkTowards = Alignment.Top) + fadeOut(tween(200))
+    ) {
+        content()
+    }
+}
+
+/**
+ * Mochi-inspired G2 continuous-corner selection card with interruptible spring press bounce,
+ * animated border & container tint, and optional expandable body slot.
+ */
+@Composable
+fun MochiSelectCard(
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    accentColor: Color = MaterialTheme.colorScheme.primary,
+    cornerRadius: Dp = 20.dp,
+    showCheckIndicator: Boolean = true,
+    headerContent: @Composable () -> Unit,
+    expandedContent: (@Composable () -> Unit)? = null
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val containerColor by animateColorAsState(
+        targetValue = if (selected) {
+            accentColor.copy(alpha = 0.08f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        animationSpec = tween(240),
+        label = "mochiSelectBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) {
+            accentColor
+        } else {
+            MaterialTheme.colorScheme.outline.copy(alpha = 0.48f)
+        },
+        animationSpec = tween(240),
+        label = "mochiSelectBorder"
+    )
+    val shape = remember(cornerRadius) { ContinuousRoundedCornerShape(cornerRadius) }
+
+    Surface(
+        onClick = onClick,
+        interactionSource = interactionSource,
+        modifier = modifier
+            .fillMaxWidth()
+            .springPressScale(pressedScale = 0.98f, interactionSource = interactionSource),
+        shape = shape,
+        color = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = if (selected) BorderStroke(1.dp, borderColor) else null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = if (showCheckIndicator) 12.dp else 0.dp)
+                ) {
+                    headerContent()
+                }
+                if (showCheckIndicator) {
+                    val radioFill by animateColorAsState(
+                        targetValue = if (selected) accentColor else Color.Transparent,
+                        animationSpec = tween(240),
+                        label = "mochiRadioFill"
+                    )
+                    val radioBorder by animateColorAsState(
+                        targetValue = if (selected) {
+                            accentColor
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+                        },
+                        animationSpec = tween(240),
+                        label = "mochiRadioBorder"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .background(radioFill)
+                            .border(1.5.dp, radioBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            if (expandedContent != null) {
+                SmoothDisclosure(expanded = selected) {
+                    expandedContent()
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Mochi-inspired G2 grouped settings container that replaces heavy boxy borders with soft
+ * continuous squircle geometry and subtle hairline outlines.
+ */
+@Composable
+fun MochiGroupedCard(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = 20.dp,
+    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = remember(cornerRadius) { ContinuousRoundedCornerShape(cornerRadius) }
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = shape,
+        color = containerColor,
+        border = BorderStroke(1.dp, borderColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content
+        )
+    }
+}
+
+/**
+ * Unified TypeFree emerald switch color palette matching the Clipboard & Phrases visual style.
+ */
+@Composable
+fun typeFreeEmeraldSwitchColors(): SwitchColors = SwitchDefaults.colors(
+    checkedThumbColor = Color.White,
+    checkedTrackColor = TypeFreeEmerald,
+    checkedBorderColor = TypeFreeEmerald,
+    uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+    uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+    uncheckedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+)
+
+/**
+ * Unified TypeFree Switch using the emerald active track across all settings and subpages.
+ */
+@Composable
+fun TypeFreeSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        colors = typeFreeEmeraldSwitchColors()
+    )
+}
+
+/**
+ * Strict equal-column selection grid that eliminates jagged FlowRow wrapping across settings sheets.
+ */
+@Composable
+fun <T> AlignedSelectionGrid(
+    items: List<T>,
+    columns: Int,
+    modifier: Modifier = Modifier,
+    horizontalSpacing: Dp = 8.dp,
+    verticalSpacing: Dp = 8.dp,
+    itemContent: @Composable (item: T, itemModifier: Modifier) -> Unit
+) {
+    if (items.isEmpty()) return
+    val safeCols = columns.coerceAtLeast(1)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(verticalSpacing)
+    ) {
+        items.chunked(safeCols).forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(horizontalSpacing)
+            ) {
+                rowItems.forEach { item ->
+                    itemContent(item, Modifier.weight(1f))
+                }
+                val emptySlots = safeCols - rowItems.size
+                repeat(emptySlots) {
+                    Spacer(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Uniform-height, consistent-border option tile designed for [AlignedSelectionGrid].
+ * Keeps identical outer geometry between selected and unselected states so borders never jump.
+ */
+@Composable
+fun AlignedOptionTile(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    statusDotColor: Color? = null,
+    accentColor: Color = TypeFreeEmerald,
+    minHeight: Dp = 38.dp
+) {
+    val shape = remember { ContinuousRoundedCornerShape(11.dp) }
+    val bgColor = if (selected) {
+        accentColor.copy(alpha = 0.13f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (selected) {
+        accentColor
+    } else {
+        MaterialTheme.colorScheme.outline.copy(alpha = 0.36f)
+    }
+    val borderWidth = if (selected) 1.3.dp else 1.dp
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = minHeight),
+        shape = shape,
+        color = bgColor,
+        border = BorderStroke(borderWidth, borderColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = if (subtitle != null) 7.dp else 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+            ) {
+                if (statusDotColor != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(statusDotColor)
+                    )
+                }
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) accentColor else MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 10.5.sp,
+                    color = if (selected) {
+                        accentColor.copy(alpha = 0.85f)
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+    }
+}

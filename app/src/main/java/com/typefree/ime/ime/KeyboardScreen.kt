@@ -1,0 +1,649 @@
+package com.typefree.ime.ime
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import com.typefree.ime.ui.components.PanelMotion
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
+import com.typefree.ime.ime.clipboard.ClipboardSmartExtractor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import com.typefree.ime.data.AppSettings
+import com.typefree.ime.data.ClipboardEntry
+import com.typefree.ime.data.DefaultPresets
+import com.typefree.ime.data.ExpressionTab
+import com.typefree.ime.data.InputScheme
+import com.typefree.ime.data.KeyboardHeightMode
+import com.typefree.ime.data.ToneStyle
+import com.typefree.ime.data.VoiceIntentMode
+import com.typefree.ime.i18n.AppLang
+import com.typefree.ime.i18n.LocalAppLanguage
+import com.typefree.ime.ime.candidates.CandidateGridOverlay
+import com.typefree.ime.ime.candidates.CandidateStrip
+import com.typefree.ime.ime.candidates.FloatingPreeditCapsule
+import com.typefree.ime.ime.candidates.PredictionCandidateBar
+import com.typefree.ime.ime.candidates.T9QuickPunctuationBar
+import com.typefree.ime.ime.chrome.AiInlinePromptTopBar
+import com.typefree.ime.ime.chrome.KeyboardVoiceError
+import com.typefree.ime.ime.chrome.InlineStyleSelectorStrip
+import com.typefree.ime.ime.chrome.TypeFreeTopBar
+import com.typefree.ime.ime.panels.ArcTranslateFullPanel
+import com.typefree.ime.ime.panels.AskAiCardPanel
+import com.typefree.ime.ime.panels.ExpressionSymbolPanelHost
+import com.typefree.ime.ime.panels.HelpMeWritePanel
+import com.typefree.ime.ime.panels.RealtimeTranslatePanel
+import com.typefree.ime.ime.panels.SpeakToEditPanel
+import com.typefree.ime.ime.panels.VoiceMainPanel
+import com.typefree.ime.ui.AppDestinations
+import com.typefree.ime.ui.theme.LocalTypeFreeKeyboardPalette
+import com.typefree.ime.ui.theme.TypeFreeRose
+
+/**
+ * TypeFree v3.1.0 Root Keyboard Orchestrator (`<= 650` lines).
+ *
+ * Preserves the exact `298.dp` [KeyboardMetrics.frameHeight] and `LIFT` bottom cushion so
+ * switching across `VOICE`, `QWERTY`, `TRANSLATE`, `CLIPBOARD`, `TOOL_PANEL`, `HELP_ME_WRITE`,
+ * `SPEAK_TO_EDIT`, and `ArcTranslate` causes 0px WindowInsets relayout.
+ */
+@Composable
+fun KeyboardScreen(
+    uiState: ImeUiState,
+    settings: AppSettings,
+    activeStyle: ToneStyle,
+    isAutoMatched: Boolean,
+    amplitudeProvider: () -> Float = { 0f },
+    amplitudes: List<Float> = emptyList(),
+    elapsedMs: Long,
+    didPauseMedia: Boolean = false,
+    clipboardItems: List<ClipboardEntry> = emptyList(),
+    onAction: (ImeUiAction) -> Unit = {},
+    onToggleWhisperMode: () -> Unit = { onAction(ImeUiAction.ToggleWhisperMode) },
+    onSelectTabMode: (KeyboardTabMode) -> Unit = { onAction(ImeUiAction.SelectTab(it)) },
+    onOpenHelpMeWrite: () -> Unit = { onAction(ImeUiAction.OpenHelpMeWrite) },
+    onCloseSubPanel: () -> Unit = { onAction(ImeUiAction.CloseSubPanel) },
+    onDismissSpeakToEdit: () -> Unit = { onAction(ImeUiAction.DismissSpeakToEdit) },
+    onSelectTranslateLanguage: (String) -> Unit = { onAction(ImeUiAction.SelectTranslateLanguage(it)) },
+    onTogglePunctuationStrip: () -> Unit = { onAction(ImeUiAction.TogglePunctuationStrip) },
+    onToggleStylePicker: () -> Unit = { onAction(ImeUiAction.ToggleStylePicker) },
+    onSelectAutoStyle: () -> Unit = { onAction(ImeUiAction.SelectAutoStyle) },
+    onSelectManualStyle: (ToneStyle) -> Unit = { onAction(ImeUiAction.SelectManualStyle(it)) },
+    onPerformUndo: () -> Unit = { onAction(ImeUiAction.TriggerUndo) },
+    onOpenHostApp: (Int) -> Unit = { onAction(ImeUiAction.OpenHostApp(it)) },
+    onQuickEditChipClick: (QuickEditChip) -> Unit = { onAction(ImeUiAction.SelectQuickEditChip(it)) },
+    onHelpWritePresetClick: (HelpWritePromptPreset) -> Unit = { onAction(ImeUiAction.SelectHelpWritePreset(it)) },
+    onHelpWriteDirectGenerate: () -> Unit = { onAction(ImeUiAction.DirectGenerateHelpWrite) },
+    onMicPressDown: (VoiceIntentMode) -> Unit = { onAction(ImeUiAction.MicPressDown(it)) },
+    onMicPressUp: () -> Unit = { onAction(ImeUiAction.MicPressUp) },
+    onEnterArcTranslate: (Boolean) -> Unit = { onAction(ImeUiAction.EnterArcTranslate(it)) },
+    onUpdateArcTranslate: (String, Boolean) -> Unit = { lang, cancel ->
+        onAction(ImeUiAction.UpdateArcTranslate(lang, cancel))
+    },
+    onReleaseArcTranslate: () -> Unit = { onAction(ImeUiAction.ReleaseArcTranslate) },
+    onFinishHandsFree: () -> Unit = { onAction(ImeUiAction.FinishHandsFree) },
+    onCancelRecording: () -> Unit = { onAction(ImeUiAction.CancelVoiceRecording) },
+    onRetryLastAudio: () -> Unit = { onAction(ImeUiAction.RetryLastAudio) },
+    onDismissError: () -> Unit = { onAction(ImeUiAction.DismissError) },
+    onCommitText: (String) -> Unit = { onAction(ImeUiAction.CommitText(it)) },
+    onCommitQwertyChar: (String, Boolean) -> Unit = { key, next -> onAction(ImeUiAction.CommitQwertyChar(key, next)) },
+    onCommaOrPeriodKey: (Boolean) -> Unit = { onAction(ImeUiAction.CommaOrPeriodKey(it)) },
+    onToggleFlypyLanguageMode: () -> Unit = { onAction(ImeUiAction.ToggleFlypyLanguageMode) },
+    onSelectFlypyCandidate: (Int) -> Unit = { onAction(ImeUiAction.SelectFlypyCandidate(it)) },
+    onClearFlypyComposing: () -> Unit = { onAction(ImeUiAction.ClearFlypyComposing) },
+    onFlushFlypyComposing: () -> Unit = { onAction(ImeUiAction.FlushFlypyComposing) },
+    onToggleFlypyCandidateSheet: () -> Unit = { onAction(ImeUiAction.ToggleFlypyCandidateSheet) },
+    onRequestMoreCandidates: () -> Unit = { onAction(ImeUiAction.RequestMoreCandidates) },
+    onEditorShortcutAction: (EditorShortcutAction) -> Unit = { onAction(ImeUiAction.RunEditorShortcut(it)) },
+    onInsertPairedSymbol: (String, String) -> Unit = { l, r -> onAction(ImeUiAction.InsertPairedSymbol(l, r)) },
+    onHideKeyboard: () -> Unit = { onAction(ImeUiAction.HideKeyboard) },
+    onSwitchKeyboard: () -> Unit = { onAction(ImeUiAction.SwitchKeyboard) },
+    onShowImePicker: () -> Unit = { onAction(ImeUiAction.ShowImePicker) },
+    onInsertSpace: () -> Unit = { onAction(ImeUiAction.InsertSpace) },
+    onBackspace: () -> Unit = { onAction(ImeUiAction.Backspace) },
+    onEnterOrNewline: () -> Unit = { onAction(ImeUiAction.EnterOrNewline) },
+    onOpenClipboard: () -> Unit = { onAction(ImeUiAction.OpenClipboard) },
+    onCloseClipboard: () -> Unit = { onAction(ImeUiAction.CloseClipboard) },
+    onPasteClipboardText: (String) -> Unit = { onAction(ImeUiAction.PasteClipboardText(it)) },
+    onTogglePinClipboardItem: (String) -> Unit = { onAction(ImeUiAction.TogglePinClipboardItem(it)) },
+    onDeleteClipboardItem: (String) -> Unit = { onAction(ImeUiAction.DeleteClipboardItem(it)) },
+    onClearUnpinnedClipboard: () -> Unit = { onAction(ImeUiAction.ClearUnpinnedClipboard) },
+    onSaveSelectionToClipboard: () -> Unit = { onAction(ImeUiAction.SaveSelectionToClipboard) },
+    onEnableClipboard: () -> Unit = { onAction(ImeUiAction.EnableClipboard) },
+    onOpenClipboardSettings: () -> Unit = { onAction(ImeUiAction.OpenClipboardSettings) },
+    onToggleToolPanel: () -> Unit = { onAction(ImeUiAction.ToggleToolPanel) },
+    onToggleToolPanelHeight: () -> Unit = { onAction(ImeUiAction.ToggleToolPanelHeight) },
+    onSelectKeyboardHeightLevel: (Int) -> Unit = { onAction(ImeUiAction.SelectKeyboardHeightLevel(it)) },
+    onSelectKeyboardHeightMode: (KeyboardHeightMode) -> Unit = { onAction(ImeUiAction.SelectKeyboardHeightMode(it)) },
+    onSelectKeyboardLiftLevel: (Int) -> Unit = { onAction(ImeUiAction.SelectKeyboardLiftLevel(it)) },
+    onCycleInputScheme: () -> Unit = { onAction(ImeUiAction.CycleInputScheme) },
+    onOpenStylePickerFromToolPanel: () -> Unit = { onAction(ImeUiAction.OpenStylePickerFromToolPanel) },
+    onToggleAiCompletion: () -> Unit = { onAction(ImeUiAction.ToggleAiCompletion) },
+    onToggleLiveWrite: () -> Unit = { onAction(ImeUiAction.ToggleLiveWrite) },
+    onToggleManualIncognito: () -> Unit = { onAction(ImeUiAction.ToggleManualIncognito) },
+    onSelectPredictionCandidate: (Int) -> Unit = { onAction(ImeUiAction.SelectPredictionCandidate(it)) },
+    onSelectAiCompletion: (String) -> Unit = { onAction(ImeUiAction.SelectAiCompletion(it)) },
+    onDismissPredictions: () -> Unit = { onAction(ImeUiAction.DismissPredictions) }
+) {
+    val palette = LocalTypeFreeKeyboardPalette.current
+    val metrics = LocalKeyboardMetrics.current
+    val resolvedSubPanel = uiState.resolvedVoiceSubPanel
+    val isInSubPanel = uiState.tabMode == KeyboardTabMode.VOICE && resolvedSubPanel != VoiceSubPanel.NONE
+    val baseIsActiveQwertyGrid = !uiState.isExpressionPanelOpen && !uiState.isToolPanelOpen && !isInSubPanel && !uiState.isArcTranslateActive && uiState.tabMode == KeyboardTabMode.QWERTY
+    val isActiveQwertyGrid = !uiState.isClipboardOpen && baseIsActiveQwertyGrid
+    var hasMountedClipboardPanel by remember { mutableStateOf(false) }
+    if (uiState.isClipboardOpen && !hasMountedClipboardPanel) hasMountedClipboardPanel = true
+    val appLang = LocalAppLanguage.current
+    LaunchedEffect(clipboardItems, appLang) {
+        if (clipboardItems.isNotEmpty() && ClipboardSmartExtractor.peekCachedSmartCount(clipboardItems, appLang) == null) {
+            withContext(Dispatchers.Default) { ClipboardSmartExtractor.countSmartItems(clipboardItems, appLang) }
+        }
+    }
+    val fiveKeyBottomRowActive = settings.codetableFiveKeyBottomRow && (
+        uiState.activeInputScheme == InputScheme.FLYPY_TABLE ||
+            uiState.activeInputScheme == InputScheme.RIME_CUSTOM ||
+            uiState.codetableEnhancerActive
+        )
+    val directSwipe = !settings.classicChineseSwipeUp && !settings.everydayChineseSwipeUp
+    val effectiveKeyGestureProfile = remember(settings.customKeyGesturesJson, uiState.isFlypyChineseMode, settings.classicChineseSwipeUp, directSwipe) {
+        KeyGestureConfig.fromJson(
+            json = settings.customKeyGesturesJson,
+            fallback = KeyGestureConfig.qwertyPreset(uiState.isFlypyChineseMode, settings.classicChineseSwipeUp, directSwipe)
+        )
+    }
+    val effectiveT9KeyGestureProfile = remember(settings.customT9KeyGesturesJson) {
+        KeyGestureConfig.t9FromJson(settings.customT9KeyGesturesJson)
+    }
+
+    val topDividerColor by animateColorAsState(
+        targetValue = when (uiState.voicePhase) {
+            is VoicePhase.Error -> TypeFreeRose.copy(alpha = 0.65f)
+            is VoicePhase.SuccessToast -> palette.panelAccentSolid.copy(alpha = 0.55f)
+            else -> palette.keyBorder
+        },
+        animationSpec = tween(durationMillis = 200),
+        label = "topDividerColor"
+    )
+
+    val systemBottomInsetDp = KeyboardMetrics.resolveImeSystemBottomInsetDp(uiState.systemBottomInsetPx, uiState.reservedSystemBottomInsetPx) { com.typefree.ime.diagnostics.ImeDiagnosticLogger.updateRuntimeStateEntry("imeInsetComposePx", it.toString()) }
+    KeyboardInlineResizeStageHost(uiState, settings, metrics, systemBottomInsetDp, onAction) { inlineResizeStageActive ->
+        if (!inlineResizeStageActive) {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(KeyboardMetrics.FLOATING_PREEDIT_OVERHANG_DP.dp).padding(start = 12.dp, end = 12.dp, bottom = 2.dp),
+                contentAlignment = Alignment.BottomStart
+            ) {
+                if (isActiveQwertyGrid && uiState.isFlypyComposing && !uiState.isInlinePreeditActiveInHost) {
+                    FloatingPreeditCapsule(uiState.flypyComposingCode, uiState.preeditDisplay, uiState.activeInputScheme)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.keyboardCanvas)
+                .then(if (inlineResizeStageActive) Modifier else Modifier.padding(bottom = systemBottomInsetDp))
+                .height(metrics.frameHeight)
+        ) {
+        // Subtle 1.dp top divider (fixed across all height levels)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(metrics.dividerHeight)
+                .background(topDividerColor)
+        )
+
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            Column(
+                modifier = Modifier.fillMaxSize().zIndex(if (uiState.isClipboardOpen) 0f else 2f)
+                    .graphicsLayer { alpha = if (uiState.isArcTranslateActive || uiState.isClipboardOpen) 0f else 1f }
+                    .then(if (baseIsActiveQwertyGrid) Modifier.padding(top = 5.dp) else Modifier.padding(horizontal = 12.dp, vertical = 5.dp)),
+                verticalArrangement = Arrangement.spacedBy(if (baseIsActiveQwertyGrid) 2.dp else 4.dp)
+            ) {
+                when {
+                    uiState.isExpressionPanelOpen -> ExpressionSymbolPanelHost(uiState, settings, onAction)
+                    uiState.tabMode == KeyboardTabMode.VOICE && resolvedSubPanel == VoiceSubPanel.ASK_AI_CARD ->
+                        AskAiCardPanel(uiState = uiState, onAction = onAction)
+
+                    uiState.tabMode == KeyboardTabMode.VOICE &&
+                        resolvedSubPanel == VoiceSubPanel.HELP_ME_WRITE -> {
+                        HelpMeWritePanel(
+                            uiState = uiState,
+                            settings = settings,
+                            amplitudeProvider = amplitudeProvider,
+                            amplitudes = amplitudes,
+                            elapsedMs = elapsedMs,
+                            onClose = onCloseSubPanel,
+                            onSwitchToQwerty = { onSelectTabMode(KeyboardTabMode.QWERTY) },
+                            onOpenClipboard = onOpenClipboard,
+                            onPresetClick = onHelpWritePresetClick,
+                            onDirectGenerate = onHelpWriteDirectGenerate,
+                            onStartRecording = { onMicPressDown(VoiceIntentMode.HELP_ME_WRITE) },
+                            onReleaseRecording = onMicPressUp,
+                            onFinishHandsFree = onFinishHandsFree,
+                            onCancelRecording = onCancelRecording,
+                            onOpenHostApp = onOpenHostApp,
+                            onRetryLastAudio = onRetryLastAudio,
+                            onDismissError = onDismissError,
+                            onHideKeyboard = onHideKeyboard,
+                            onSwitchKeyboard = onSwitchKeyboard,
+                            onShowImePicker = onShowImePicker,
+                            onAction = onAction
+                        )
+                    }
+
+                    uiState.tabMode == KeyboardTabMode.VOICE &&
+                        resolvedSubPanel == VoiceSubPanel.SPEAK_TO_EDIT -> {
+                        SpeakToEditPanel(
+                            uiState = uiState, settings = settings, amplitudeProvider = amplitudeProvider,
+                            amplitudes = amplitudes, elapsedMs = elapsedMs,
+                            onDismissSelection = onDismissSpeakToEdit,
+                            onSwitchToQwerty = { onSelectTabMode(KeyboardTabMode.QWERTY) },
+                            onOpenClipboard = onOpenClipboard,
+                            onQuickChipClick = onQuickEditChipClick,
+                            onStartRecording = { onMicPressDown(VoiceIntentMode.SPEAK_TO_EDIT) },
+                            onReleaseRecording = onMicPressUp, onFinishHandsFree = onFinishHandsFree,
+                            onCancelRecording = onCancelRecording, onOpenHostApp = onOpenHostApp,
+                            onRetryLastAudio = onRetryLastAudio, onDismissError = onDismissError,
+                            onHideKeyboard = onHideKeyboard, onSwitchKeyboard = onSwitchKeyboard,
+                            onShowImePicker = onShowImePicker, onAskAiSelection = { onAction(ImeUiAction.OpenAskAiCard) },
+                            onAction = onAction
+                        )
+                    }
+
+                    else -> {
+                        val isIdleTopBar = !uiState.isFlypyComposing &&
+                            (uiState.isToolPanelOpen || (!uiState.isT9QuickPunctuationOpen && !uiState.isAiInlineInputActive && !uiState.isPredictionBarVisible))
+                        val headerSidePadModifier = when {
+                            baseIsActiveQwertyGrid && isIdleTopBar && !uiState.isToolPanelOpen -> Modifier.padding(horizontal = 6.dp)
+                            baseIsActiveQwertyGrid -> Modifier.padding(horizontal = 12.dp)
+                            else -> Modifier
+                        }
+
+                        // Keep a denied mic request out of the first row of touch targets.
+                        val permissionError = (uiState.voicePhase as? VoicePhase.Error)
+                            ?.takeIf { it.needsMicPermission && baseIsActiveQwertyGrid }
+                        Box(modifier = Modifier.fillMaxWidth().then(headerSidePadModifier)) {
+                            when {
+                                permissionError != null && !uiState.isFlypyComposing -> KeyboardVoiceError(
+                                    permissionError, onRetryLastAudio, onAction, onOpenHostApp, onDismissError, inHeader = true
+                                )
+                                uiState.isFlypyComposing -> CandidateStrip(
+                                    flypyHints = FlypyHints.forEditor(uiState, settings),
+                                    onFlypyHint = { onAction(ImeUiAction.TryFlypyNeighbor(it)) },
+                                    cloudCandidate = uiState.cloudCandidate?.takeIf {
+                                        it.code == CloudPinyin.query(uiState, settings)
+                                    },
+                                    onCloudSelect = { onAction(ImeUiAction.SelectCloudCandidate(it)) },
+                                    composingCode = uiState.flypyComposingCode,
+                                    preeditDisplay = uiState.preeditDisplay,
+                                    inputScheme = uiState.activeInputScheme,
+                                    candidates = uiState.flypyCandidates,
+                                    hasMoreCandidates = uiState.hasMoreCandidates,
+                                    isSheetExpanded = uiState.isFlypyCandidateSheetExpanded,
+                                    onSelectCandidate = onSelectFlypyCandidate,
+                                    onToggleSheet = onToggleFlypyCandidateSheet,
+                                    onClearCode = onClearFlypyComposing,
+                                    onRequestMoreCandidates = onRequestMoreCandidates,
+                                    codetableEnhancerActive = uiState.codetableEnhancerActive,
+                                    pinnedWordsForCurrentCode = uiState.pinnedWordsForCurrentCode,
+                                    onPinCandidate = { onAction(ImeUiAction.PinCandidate(it)) },
+                                    onUnpinCandidate = { onAction(ImeUiAction.UnpinCandidate(it)) },
+                                    onBlockCandidate = { onAction(ImeUiAction.BlockCandidate(it)) },
+                                    isOrqDateActive = uiState.isOrqDateActive, orqDateOffsetDays = uiState.orqDateOffsetDays,
+                                    onStepOrqDate = { delta -> onAction(ImeUiAction.StepOrqDate(delta)) },
+                                    emojiSuggestions = uiState.composingEmojiSuggestions, onSelectEmojiSuggestion = { onAction(ImeUiAction.SelectComposingEmoji(it)) }
+                                )
+
+                                !uiState.isToolPanelOpen && uiState.isT9QuickPunctuationOpen -> T9QuickPunctuationBar(
+                                    isToolPanelOpen = uiState.isToolPanelOpen,
+                                    activeSymbol = uiState.activeT9CycleSymbol,
+                                    onToggleToolPanel = onToggleToolPanel,
+                                    onSelectSymbol = { onAction(ImeUiAction.SelectT9QuickPunctuation(it)) },
+                                    onDismiss = { onAction(ImeUiAction.DismissT9QuickPunctuation) }
+                                )
+
+                                !uiState.isToolPanelOpen && uiState.isAiInlineInputActive -> AiInlinePromptTopBar(uiState = uiState, onAction = onAction)
+
+                                !uiState.isToolPanelOpen && uiState.isPredictionBarVisible -> PredictionCandidateBar(
+                                    isToolPanelOpen = uiState.isToolPanelOpen,
+                                    predictions = uiState.predictionCandidates,
+                                    aiCompletion = uiState.aiCompletionSuggestion,
+                                    onToggleToolPanel = onToggleToolPanel,
+                                    onSelectPrediction = onSelectPredictionCandidate,
+                                    onSelectAiCompletion = onSelectAiCompletion,
+                                    onDismiss = onDismissPredictions,
+                                    passiveMathResult = uiState.passiveMathResult,
+                                    onSelectPassiveMath = { onAction(ImeUiAction.SelectPassiveMath(it)) },
+                                    phraseSuggestionLabel = uiState.activePhraseSuggestionLabel,
+                                    onAcceptPhraseSuggestion = { onAction(ImeUiAction.AcceptPhraseSuggestion) },
+                                    onDismissPhraseSuggestion = { onAction(ImeUiAction.DismissPhraseSuggestion) },
+                                    englishSuggestions = uiState.englishSuggestions, onSelectEnglishSuggestion = { onAction(ImeUiAction.SelectEnglishSuggestion(it)) },
+                                    emojiSuggestions = uiState.postCommitEmojiSuggestions, onSelectEmojiSuggestion = { onAction(ImeUiAction.SelectPostCommitEmoji(it)) }
+                                )
+
+                                else -> TypeFreeTopBar(
+                                    uiState = uiState,
+                                    settings = settings,
+                                    activeStyle = activeStyle,
+                                    isAutoMatched = isAutoMatched,
+                                    onToggleToolPanel = onToggleToolPanel,
+                                    onSelectTabMode = onSelectTabMode,
+                                    onOpenHelpMeWrite = onOpenHelpMeWrite,
+                                    onToggleFlypyLanguageMode = onToggleFlypyLanguageMode,
+                                    onToggleStylePicker = onToggleStylePicker,
+                                    onPerformUndo = onPerformUndo,
+                                    onPasteClipboardText = onPasteClipboardText,
+                                    onDismissFreshClipboardBanner = { onAction(ImeUiAction.DismissFreshClipboardBanner) },
+                                    onToggleManualIncognito = onToggleManualIncognito,
+                                    onToggleClipboard = { if (uiState.isClipboardOpen) onCloseClipboard() else onOpenClipboard() },
+                                    onStartVoiceDictation = { onAction(ImeUiAction.HoldStartInPlaceVoice) },
+                                    onStopVoiceDictation = { onAction(ImeUiAction.HoldReleaseInPlaceVoice) },
+                                    onOpenAskAiCard = { onAction(ImeUiAction.OpenAskAiCard) },
+                                    onDismissInlineAutofill = { onAction(ImeUiAction.DismissInlineAutofill) },
+                                    isNumberLayerActive = uiState.isNumberLayerActive && uiState.tabMode == KeyboardTabMode.QWERTY,
+                                    isNineGridNumberPad = uiState.isNineGridNumberPadActive,
+                                    onSelectNineGridNumberPad = { onAction(ImeUiAction.SelectTopBarNineGrid(it)) },
+                                    onAction = onAction
+                                )
+                            }
+                        }
+
+                        // Mode Body: TOOL_PANEL | VOICE | QWERTY | TRANSLATE
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .then(if (baseIsActiveQwertyGrid) Modifier.padding(horizontal = 3.dp) else Modifier)
+                        ) {
+                            when {
+                                uiState.isToolPanelOpen -> {
+                                    KeyboardToolPanel(
+                                        uiState = uiState,
+                                        settings = settings,
+                                        activeStyle = activeStyle,
+                                        clipboardCount = clipboardItems.size,
+                                        onOpenClipboard = onOpenClipboard,
+                                        onToggleHeightExpanded = onToggleToolPanelHeight,
+                                        onSelectHeightLevel = onSelectKeyboardHeightLevel,
+                                        onSelectHeightMode = onSelectKeyboardHeightMode,
+                                        onSelectLiftLevel = onSelectKeyboardLiftLevel,
+                                        onCycleInputScheme = onCycleInputScheme,
+                                        onOpenStylePicker = onOpenStylePickerFromToolPanel,
+                                        onToggleAiCompletion = onToggleAiCompletion,
+                                        onToggleLiveWrite = onToggleLiveWrite,
+                                        onToggleWhisperMode = onToggleWhisperMode,
+                                        onOpenHelpMeWrite = onOpenHelpMeWrite,
+                                        onToggleManualIncognito = onToggleManualIncognito,
+                                        onToggleSingleCharMode = { onAction(ImeUiAction.ToggleSingleCharMode) },
+                                        onOpenExpressionPanel = { onAction(ImeUiAction.OpenExpressionPanel(ExpressionTab.EMOJI)) },
+                                        onOpenDictionary = { onOpenHostApp(AppDestinations.TAB_KEYBOARD) },
+                                        onOpenSettings = { onOpenHostApp(AppDestinations.TAB_GENERAL) },
+                                        showLanguageTogglePill = fiveKeyBottomRowActive,
+                                        onToggleLanguageMode = onToggleFlypyLanguageMode,
+                                        isPhraseRecording = uiState.isPhraseRecording,
+                                        onTogglePhraseRecording = { onAction(ImeUiAction.TogglePhraseRecording) },
+                                        onAction = onAction
+                                    )
+                                }
+
+                                uiState.tabMode == KeyboardTabMode.VOICE -> {
+                                    VoiceMainPanel(
+                                        uiState = uiState,
+                                        settings = settings,
+                                        amplitudeProvider = amplitudeProvider,
+                                        amplitudes = amplitudes,
+                                        elapsedMs = elapsedMs,
+                                        didPauseMedia = didPauseMedia,
+                                        onSwipeToTab = onSelectTabMode,
+                                        onVoicePenClick = onOpenHelpMeWrite,
+                                        onMicPressDown = { onMicPressDown(VoiceIntentMode.DICTATE) },
+                                        onMicPressUp = onMicPressUp,
+                                        onEnterArcTranslate = onEnterArcTranslate,
+                                        onUpdateArcTranslate = onUpdateArcTranslate,
+                                        onReleaseArcTranslate = onReleaseArcTranslate,
+                                        onFinishHandsFree = onFinishHandsFree,
+                                        onCancelRecording = onCancelRecording,
+                                        onTogglePunctuationStrip = onTogglePunctuationStrip,
+                                        onCommitText = onCommitText,
+                                        onInsertPairedSymbol = onInsertPairedSymbol,
+                                        onBackspace = onBackspace,
+                                        onEnterOrNewline = onEnterOrNewline,
+                                        onAction = onAction,
+                                        onHideKeyboard = onHideKeyboard,
+                                        onSwitchKeyboard = onSwitchKeyboard,
+                                        onShowImePicker = onShowImePicker
+                                    )
+                                }
+
+                                uiState.tabMode == KeyboardTabMode.QWERTY -> {
+                                    val customSchemaName = if (uiState.activeInputScheme != InputScheme.RIME_CUSTOM) null else remember(uiState.activeInputScheme, uiState.inputSessionToken) { runCatching { com.typefree.ime.TypeFreeApp.instance.rimeDataManager.readCustomSchemaName() }.getOrNull() }
+                                    val autoPopNineGrid = remember(uiState.currentInputType, settings.autoPopNineGridOnNumericField) {
+                                        shouldAutoPopNineGridNumberPad(uiState.currentInputType, settings.autoPopNineGridOnNumericField)
+                                    }
+                                    if (uiState.activeInputScheme == InputScheme.RIME_T9_PINYIN && uiState.isFlypyChineseMode) {
+                                        BuiltInT9KeyboardHost(
+                                            uiState = uiState,
+                                            showKeyPopupPreview = settings.qwertyKeyPopupPreview,
+                                            showNumberRow = settings.qwertyShowNumberRow,
+                                            t9KeyGestureProfile = effectiveT9KeyGestureProfile,
+                                            keycapBadgeMode = settings.keycapBadgeMode,
+                                            onAction = onAction,
+                                            backspaceSwipeUpClearEnabled = settings.backspaceSwipeUpClearEnabled,
+                                            spaceLongPressAction = settings.spaceLongPressAction,
+                                            languageKeyAlignment = settings.languageKeyAlignment,
+                                            onNumberLayerStateChanged = { isNum, isNine -> onAction(ImeUiAction.UpdateNumberLayerState(isNum, isNine)) },
+                                            autoPopNineGridNumberPad = autoPopNineGrid, externalNineGridOverride = uiState.externalNineGridOverride, leftRailSymbols = remember(settings.t9LeftRailSymbols) { settings.resolvedT9LeftRailSymbols() }, nineGridSideSymbols = remember(settings.nineGridLeftRailSymbols) { settings.resolvedNineGridLeftRailSymbols() }
+                                        )
+                                    } else BuiltInQwertyKeyboard(
+                                        enterActionInfo = uiState.resolveEnterActionInfo(LocalAppLanguage.current != AppLang.EN),
+                                        isFlypyChineseMode = uiState.isFlypyChineseMode,
+                                        hasComposingCode = uiState.flypyComposingCode.isNotEmpty(), semicolonPrefix = uiState.flypyComposingCode == ";",
+                                        flypyCandidateCount = uiState.flypyCandidates.size.coerceAtMost(3),
+                                        commaPeriodQuickSelect = settings.flypyCommaPeriodQuickSelect,
+                                        onCommitChar = { onCommitQwertyChar(it, false) }, onLetterTap = onCommitQwertyChar,
+                                        onCommitSecondarySymbol = { onAction(ImeUiAction.CommitSecondarySymbol(it)) },
+                                        onInsertPairedSymbol = onInsertPairedSymbol,
+                                        onCommaOrPeriodKey = onCommaOrPeriodKey,
+                                        onInsertSpace = onInsertSpace,
+                                        onMoveCursorByStep = { onAction(ImeUiAction.MoveCursorByChars(it)) },
+                                        onToggleFlypyLanguageMode = onToggleFlypyLanguageMode,
+                                        onClearComposing = onClearFlypyComposing,
+                                        onFlushComposingBeforeLayerSwitch = onFlushFlypyComposing,
+                                        onBackspace = onBackspace,
+                                        onBackspaceRepeat = { tick -> onAction(ImeUiAction.BackspaceRepeat(tick)) },
+                                        onSwipeUpBackspaceUndo = onPerformUndo,
+                                        backspaceSwipeUpClearEnabled = settings.backspaceSwipeUpClearEnabled,
+                                        onSwipeUpBackspaceClear = { onAction(ImeUiAction.ClearInputBox) },
+                                        onEditorShortcutAction = onEditorShortcutAction,
+                                        onEnterOrNewline = onEnterOrNewline,
+                                        onSwitchToVoice = { onSelectTabMode(KeyboardTabMode.VOICE) },
+                                        onSwitchSystemIme = onSwitchKeyboard,
+                                        onHideKeyboard = onHideKeyboard,
+                                        onShowImePicker = onShowImePicker,
+                                        showNumberRow = settings.qwertyShowNumberRow,
+                                        inputSessionToken = uiState.inputSessionToken,
+                                        showKeyPopupPreview = settings.qwertyKeyPopupPreview,
+                                        activeInputScheme = uiState.activeInputScheme, doublePinyinLayout = settings.doublePinyinLayout,
+                                        keyGestureProfile = effectiveKeyGestureProfile,
+                                        onTriggerKeyGesture = { onAction(ImeUiAction.TriggerKeyGesture(it)) },
+                                        fiveKeyBottomRow = fiveKeyBottomRowActive,
+                                        keycapBadgeMode = settings.keycapBadgeMode,
+                                        autoCapShift = uiState.englishAutoCapActive,
+                                        customSchemaDisplayName = customSchemaName,
+                                        spaceLongPressAction = settings.spaceLongPressAction,
+                                        isInPlaceVoiceActive = uiState.tabMode == KeyboardTabMode.QWERTY && uiState.voicePhase is VoicePhase.Recording,
+                                        onHoldStartInPlaceVoice = { onAction(ImeUiAction.HoldStartInPlaceVoice) },
+                                        onHoldReleaseInPlaceVoice = { onAction(ImeUiAction.HoldReleaseInPlaceVoice) },
+                                        onCancelInPlaceVoice = { onAction(ImeUiAction.CancelHeldVoice) },
+                                        onSwipeUpPeriodSlash = { onAction(ImeUiAction.SwipeUpPeriodSlash) },
+                                        onOpenExpressionPanel = { onAction(ImeUiAction.OpenExpressionPanel(it)) },
+                                        languageKeyAlignment = settings.languageKeyAlignment,
+                                        preferredNineGridNumberPad = settings.preferredQwertyNineGridNumberPad,
+                                        autoPopNineGridNumberPad = autoPopNineGrid,
+                                        onPreferredNineGridChanged = { onAction(ImeUiAction.SelectPreferredNineGrid(it)) },
+                                        onNumberLayerStateChanged = { isNum, isNine -> onAction(ImeUiAction.UpdateNumberLayerState(isNum, isNine)) },
+                                        externalNineGridOverride = uiState.externalNineGridOverride,
+                                        spaceLeftSymbol = settings.resolvedSpaceLeftSymbol(uiState.isFlypyChineseMode), spaceRightSymbol = settings.resolvedSpaceRightSymbol(uiState.isFlypyChineseMode), nineGridSideSymbols = remember(settings.nineGridLeftRailSymbols) { settings.resolvedNineGridLeftRailSymbols() }
+                                    )
+
+                                    if (
+                                        uiState.isFlypyComposing &&
+                                        uiState.isFlypyCandidateSheetExpanded &&
+                                        uiState.flypyCandidates.isNotEmpty()
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .keyboardReveal(Unit)
+                                                .padding(horizontal = 5.dp, vertical = 3.dp)
+                                        ) {
+                                            CandidateGridOverlay(
+                                                candidates = uiState.flypyCandidates,
+                                                hasMoreCandidates = uiState.hasMoreCandidates,
+                                                onSelectCandidate = onSelectFlypyCandidate,
+                                                onBackspace = onBackspace,
+                                                onCollapse = onToggleFlypyCandidateSheet,
+                                                onRequestMoreCandidates = onRequestMoreCandidates,
+                                                composingCode = uiState.flypyComposingCode,
+                                                codetableEnhancerActive = uiState.codetableEnhancerActive,
+                                                pinnedWordsForCurrentCode = uiState.pinnedWordsForCurrentCode,
+                                                onPinCandidate = { onAction(ImeUiAction.PinCandidate(it)) },
+                                                onUnpinCandidate = { onAction(ImeUiAction.UnpinCandidate(it)) },
+                                                onBlockCandidate = { onAction(ImeUiAction.BlockCandidate(it)) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    RealtimeTranslatePanel(
+                                        uiState = uiState,
+                                        settings = settings,
+                                        amplitudeProvider = amplitudeProvider,
+                                        amplitudes = amplitudes,
+                                        elapsedMs = elapsedMs,
+                                        onSelectLanguage = onSelectTranslateLanguage,
+                                        onStartRecording = { onMicPressDown(VoiceIntentMode.TRANSLATE) },
+                                        onReleaseRecording = onMicPressUp,
+                                        onFinishHandsFree = onFinishHandsFree,
+                                        onCancelRecording = onCancelRecording,
+                                        onBackspace = onBackspace, onAction = onAction,
+                                        onEnterOrNewline = onEnterOrNewline,
+                                        onHideKeyboard = onHideKeyboard,
+                                        onSwitchKeyboard = onSwitchKeyboard,
+                                        onShowImePicker = onShowImePicker
+                                    )
+                                }
+                            }
+
+                            // In-frame Top Overlay for Style Selector Strip & Error Context Banner
+                            val overlaySidePad = if (baseIsActiveQwertyGrid) Modifier.padding(horizontal = 9.dp) else Modifier
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.TopCenter)
+                                    .zIndex(8f)
+                                    .then(overlaySidePad),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AnimatedVisibility(
+                                    visible = uiState.isStylePickerExpanded && !uiState.isFlypyComposing && !uiState.isToolPanelOpen,
+                                    enter = PanelMotion.enter,
+                                    exit = PanelMotion.exit
+                                ) {
+                                    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.keyboardCanvas.copy(alpha = 0.96f)).border(1.dp, palette.keyBorder, RoundedCornerShape(14.dp)).padding(horizontal = 6.dp, vertical = 4.dp)) {
+                                        InlineStyleSelectorStrip(
+                                            settings = settings, onSelectAutoStyle = onSelectAutoStyle, onSelectManualStyle = onSelectManualStyle,
+                                            onOpenStyleRules = { onAction(ImeUiAction.OpenHostApp(AppDestinations.TAB_VOICE_AI, AppDestinations.SUBTAB_VOICE_AI_STYLE)) }
+                                        )
+                                    }
+                                }
+
+                                val errorPhase = uiState.voicePhase as? VoicePhase.Error
+                                if (errorPhase != null && permissionError == null && !uiState.isFlypyComposing && !uiState.isToolPanelOpen) {
+                                    KeyboardVoiceError(errorPhase, onRetryLastAudio, onAction, onOpenHostApp, onDismissError)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Warm clipboard overlay + touch barrier (avoids QWERTY/Clipboard Compose tree teardown on toggle)
+            if (hasMountedClipboardPanel && !uiState.isArcTranslateActive) {
+                Box(Modifier.fillMaxSize().zIndex(1f).pointerInput(Unit) {
+                    awaitPointerEventScope { while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() } }
+                })
+            }
+            if (hasMountedClipboardPanel) {
+                Box(Modifier.fillMaxSize().zIndex(if (uiState.isClipboardOpen) 2f else 0f).graphicsLayer { alpha = if (uiState.isClipboardOpen && !uiState.isArcTranslateActive) 1f else 0f }.padding(horizontal = 12.dp, vertical = 5.dp)) {
+                    ClipboardKeyboardPanel(
+                        items = clipboardItems, clipboardEnabled = settings.clipboardEnabled, isVisible = uiState.isClipboardOpen,
+                        selectedEditorText = if (uiState.isClipboardOpen) uiState.rawSelectedText else "",
+                        onPasteText = onPasteClipboardText, onTogglePin = onTogglePinClipboardItem,
+                        onDeleteItem = onDeleteClipboardItem, onClearUnpinned = onClearUnpinnedClipboard,
+                        onSaveSelectionToClipboard = onSaveSelectionToClipboard, onEnableClipboard = onEnableClipboard,
+                        onOpenClipboardSettings = onOpenClipboardSettings, onClose = onCloseClipboard,
+                        onHideKeyboard = onHideKeyboard, onInsertSpace = onInsertSpace, onBackspace = onBackspace,
+                        hidePinnedInAll = settings.clipboardHidePinnedInAll, bottomSymbols = settings.resolvedClipboardBottomSymbols(), commonPhrases = settings.snippets,
+                        onAction = onAction
+                    )
+                }
+            }
+
+            // Full-panel Hold & Swipe-Up Arc Translate Overlay (`Release to translate`)
+            if (uiState.isArcTranslateActive) {
+                Box(Modifier.fillMaxSize().zIndex(5f)) {
+                    ArcTranslateFullPanel(
+                        targets = settings.translationTargets.ifEmpty { DefaultPresets.defaultTranslationTargets() },
+                        selectedLanguage = uiState.arcSelectedLanguage.ifBlank { settings.activeTranslateTarget },
+                        startedFromHandsFree = uiState.arcStartedFromHandsFree, isCancelHovered = uiState.isArcCancelHovered,
+                        amplitudeProvider = amplitudeProvider, amplitudes = amplitudes,
+                        onHideKeyboard = onHideKeyboard, onSwitchKeyboard = onSwitchKeyboard
+                    )
+                }
+            }
+        }
+
+        // LIFT mode (垫高): blank bottom cushion that raises every panel without stretching keys.
+        if (metrics.liftHeight > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(metrics.liftHeight)
+                    .background(palette.keyboardCanvas)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false).consume()
+                        }
+                    }
+            )
+        }
+        }
+    }
+}

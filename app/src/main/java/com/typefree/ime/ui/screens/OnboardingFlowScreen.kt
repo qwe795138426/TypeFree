@@ -1,0 +1,3028 @@
+package com.typefree.ime.ui.screens
+
+import android.Manifest
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.typefree.core.offline.LocalModelInstallStatus
+import com.typefree.core.offline.OfflineMode
+import com.typefree.core.offline.OfflineModelCatalog
+import com.typefree.core.offline.RamTier
+import com.typefree.core.offline.ReadinessState
+import com.typefree.ime.MainActivity
+import com.typefree.ime.TypeFreeApp
+import com.typefree.ime.data.AppRepository
+import com.typefree.ime.data.InputScheme
+import com.typefree.ime.data.ModelCapabilitySlot
+import com.typefree.ime.data.MultimodalProtocol
+import com.typefree.ime.data.ProviderCredential
+import com.typefree.ime.data.UnifiedProviderCatalog
+import com.typefree.ime.data.UnifiedProviderSpec
+import com.typefree.ime.i18n.AppLang
+import com.typefree.ime.i18n.AppStrings
+import com.typefree.ime.i18n.LocalAppLanguage
+import com.typefree.ime.i18n.tr
+import com.typefree.ime.ime.engine.PresetSchemaCatalog
+import com.typefree.ime.localai.DeviceRamTierResolver
+import com.typefree.ime.localai.LocalInferenceEngineRegistry
+import com.typefree.ime.localai.ModelDownloadWorker
+import com.typefree.ime.network.AiPipelineEngine
+import com.typefree.ime.ui.components.ContinuousRoundedCornerShape
+import com.typefree.ime.ui.components.MochiSelectCard
+import com.typefree.ime.ui.components.TypeFreeIcons
+import com.typefree.ime.ui.components.rememberLocalModelRegistrySnapshot
+import com.typefree.ime.ui.theme.TypeFreeAmber
+import com.typefree.ime.ui.theme.LocalTypeFreeKeyboardPalette
+import com.typefree.ime.ui.theme.TypeFreeEmerald
+import com.typefree.ime.ui.theme.TypeFreeRose
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+
+internal enum class OnboardingTypingChoice {
+    ENGLISH_QWERTY,
+    PINYIN_26,
+    PINYIN_T9,
+    DOUBLE_FLYPY,
+    CODETABLE
+}
+
+internal enum class OnboardingStage {
+    ENABLE_SWITCH,
+    TYPING_SCHEME,
+    PINYIN_DICT_PACKS,
+    VOICE_AI_ROUTE,
+    LIVE_TRIAL
+}
+
+internal enum class OnboardingVoiceRoute {
+    LOCAL_OFFLINE,
+    CLOUD_API
+}
+
+internal object OnboardingVoiceRouteStepHelper {
+    val INITIAL_EXPANDED_ROUTE: OnboardingVoiceRoute? = null
+
+    fun toggleExpandedRoute(
+        current: OnboardingVoiceRoute?,
+        tapped: OnboardingVoiceRoute
+    ): OnboardingVoiceRoute? = if (current == tapped) null else tapped
+
+    fun minimalCloudProviders(orderedSpecs: List<UnifiedProviderSpec>): List<UnifiedProviderSpec> =
+        orderedSpecs.filter { it.id != UnifiedProviderCatalog.ID_CUSTOM }
+}
+
+private enum class OnboardingStep3Result {
+    VOICE_READY,
+    OFFLINE_DOWNLOADING,
+    SKIPPED_TYPING_ONLY
+}
+
+object OnboardingProviderOrderHelper {
+    fun orderedCloudProviders(preferDomesticOrder: Boolean = isSimplifiedChineseLocale()): List<UnifiedProviderSpec> {
+        val preferredIds = if (preferDomesticOrder) {
+            listOf(
+                UnifiedProviderCatalog.ID_DEEPSEEK,
+                UnifiedProviderCatalog.ID_VOLCENGINE,
+                UnifiedProviderCatalog.ID_ALIYUN,
+                UnifiedProviderCatalog.ID_SILICONFLOW,
+                UnifiedProviderCatalog.ID_GOOGLE,
+                UnifiedProviderCatalog.ID_CUSTOM
+            )
+        } else {
+            listOf(
+                UnifiedProviderCatalog.ID_GOOGLE,
+                UnifiedProviderCatalog.ID_DEEPSEEK,
+                UnifiedProviderCatalog.ID_CUSTOM,
+                UnifiedProviderCatalog.ID_ALIYUN,
+                UnifiedProviderCatalog.ID_VOLCENGINE,
+                UnifiedProviderCatalog.ID_SILICONFLOW
+            )
+        }
+        val byId = UnifiedProviderCatalog.providers.associateBy { it.id }
+        return preferredIds.mapNotNull { byId[it] }
+    }
+
+    fun isSimplifiedChineseLocale(locale: Locale = Locale.getDefault()): Boolean {
+        val lang = locale.language.lowercase(Locale.US)
+        val country = locale.country.uppercase(Locale.US)
+        return lang == "zh" && (country == "CN" || country.isEmpty())
+    }
+}
+
+/**
+ * Coordinates zero-layout-shift hidden EditText focus acquisition before calling
+ * [InputMethodManager.showInputMethodPicker] so ROMs such as vivo OriginOS 5/6
+ * (Android 15/16) accept our window as an active `FOCUS_INPUT` target after
+ * returning from System Settings or tapping the manual switch button.
+ */
+object ImePickerFocusCoordinator {
+    const val AUTO_TRIGGER_SETTLE_DELAY_MS = 320L
+    const val FOCUS_HANDSHAKE_DELAY_MS = 80L
+    const val DEDUPE_COOLDOWN_MS = 500L
+
+    data class GateState(
+        val currentStep: Int,
+        val autoTriggerPending: Boolean,
+        val isWindowFocused: Boolean,
+        val isResumed: Boolean,
+        val isImeEnabled: Boolean,
+        val isImeSelected: Boolean
+    )
+
+    enum class DispatchOutcome {
+        DISPATCHED_WITH_FOCUS_HANDSHAKE,
+        DISPATCHED_FALLBACK_DIRECT,
+        BLOCKED_BY_GATE,
+        DEDUPLICATED
+    }
+
+    interface FocusAnchor {
+        val isAttached: Boolean
+            get() = true
+
+        fun requestFocus(): Boolean
+        fun postDelayed(delayMs: Long, action: () -> Unit): Boolean
+    }
+
+    fun shouldMountHiddenFocusAnchor(currentStep: Int, isImeSelected: Boolean): Boolean {
+        return currentStep == 0 && !isImeSelected
+    }
+
+    fun canAutoTrigger(state: GateState): Boolean {
+        return state.currentStep == 0 &&
+            state.autoTriggerPending &&
+            state.isWindowFocused &&
+            state.isResumed &&
+            state.isImeEnabled &&
+            !state.isImeSelected
+    }
+
+    fun canManualTrigger(
+        currentStep: Int,
+        isImeEnabled: Boolean,
+        isImeSelected: Boolean
+    ): Boolean {
+        return currentStep == 0 && isImeEnabled && !isImeSelected
+    }
+
+    class Session(
+        val settleDelayMs: Long = AUTO_TRIGGER_SETTLE_DELAY_MS,
+        val focusHandshakeDelayMs: Long = FOCUS_HANDSHAKE_DELAY_MS,
+        val dedupeCooldownMs: Long = DEDUPE_COOLDOWN_MS,
+        private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    ) {
+        private var hasDispatchedOnce: Boolean = false
+        private var lastDispatchAtMs: Long = 0L
+        private var handshakeInFlight: Boolean = false
+
+        val isHandshakeInFlight: Boolean
+            get() = handshakeInFlight
+
+        suspend fun runAutoTriggerWhenSettled(
+            initialState: GateState,
+            recheckState: () -> GateState,
+            onConsumePending: () -> Unit,
+            anchorProvider: () -> FocusAnchor?,
+            shouldStillShowPicker: () -> Boolean = { true },
+            showPicker: () -> Unit,
+            delayFn: suspend (Long) -> Unit = { delay(it) }
+        ): DispatchOutcome {
+            if (!canAutoTrigger(initialState)) {
+                if (initialState.autoTriggerPending && (initialState.isImeSelected || initialState.currentStep != 0)) {
+                    onConsumePending()
+                }
+                return DispatchOutcome.BLOCKED_BY_GATE
+            }
+
+            delayFn(settleDelayMs)
+
+            val settledState = recheckState()
+            if (!canAutoTrigger(settledState)) {
+                if (settledState.autoTriggerPending && (settledState.isImeSelected || settledState.currentStep != 0)) {
+                    onConsumePending()
+                }
+                return DispatchOutcome.BLOCKED_BY_GATE
+            }
+
+            onConsumePending()
+            return dispatchFocusHandshake(
+                anchor = anchorProvider(),
+                shouldStillShowPicker = shouldStillShowPicker,
+                showPicker = showPicker
+            )
+        }
+
+        fun triggerManual(
+            currentStep: Int,
+            isImeEnabled: Boolean,
+            isImeSelected: Boolean,
+            onClearPendingAuto: () -> Unit = {},
+            anchor: FocusAnchor?,
+            shouldStillShowPicker: () -> Boolean = { true },
+            showPicker: () -> Unit
+        ): DispatchOutcome {
+            if (!canManualTrigger(currentStep = currentStep, isImeEnabled = isImeEnabled, isImeSelected = isImeSelected)) {
+                return DispatchOutcome.BLOCKED_BY_GATE
+            }
+            onClearPendingAuto()
+            return dispatchFocusHandshake(
+                anchor = anchor,
+                shouldStillShowPicker = shouldStillShowPicker,
+                showPicker = showPicker
+            )
+        }
+
+        fun dispatchFocusHandshake(
+            anchor: FocusAnchor?,
+            shouldStillShowPicker: () -> Boolean = { true },
+            showPicker: () -> Unit
+        ): DispatchOutcome {
+            val now = clockMs()
+            val inFlightSafetyExpiryMs = maxOf(dedupeCooldownMs, focusHandshakeDelayMs * 4L)
+            if (handshakeInFlight) {
+                val inFlightElapsed = now - lastDispatchAtMs
+                if (inFlightElapsed in 0 until inFlightSafetyExpiryMs) {
+                    return DispatchOutcome.DEDUPLICATED
+                }
+                handshakeInFlight = false
+            }
+            if (hasDispatchedOnce) {
+                val elapsed = now - lastDispatchAtMs
+                if (elapsed in 0 until dedupeCooldownMs) {
+                    return DispatchOutcome.DEDUPLICATED
+                }
+            }
+
+            hasDispatchedOnce = true
+            lastDispatchAtMs = now
+
+            if (anchor == null || !anchor.isAttached) {
+                if (shouldStillShowPicker()) {
+                    showPicker()
+                }
+                return DispatchOutcome.DISPATCHED_FALLBACK_DIRECT
+            }
+
+            val focusedImmediately = anchor.requestFocus()
+            handshakeInFlight = true
+            val posted = anchor.postDelayed(focusHandshakeDelayMs) {
+                handshakeInFlight = false
+                if (!shouldStillShowPicker()) return@postDelayed
+                if (!focusedImmediately && anchor.isAttached) {
+                    anchor.requestFocus()
+                }
+                showPicker()
+            }
+            if (!posted) {
+                handshakeInFlight = false
+                if (shouldStillShowPicker()) {
+                    showPicker()
+                }
+                return DispatchOutcome.DISPATCHED_FALLBACK_DIRECT
+            }
+            return DispatchOutcome.DISPATCHED_WITH_FOCUS_HANDSHAKE
+        }
+    }
+}
+
+internal object OnboardingStep1FallbackHelper {
+    data class OpenImeSettingsPlan(
+        val armForegroundEnableWatcher: Boolean,
+        val armAutoPickerOnReturn: Boolean
+    )
+
+    fun resolveOpenImeSettingsPlan(isImeEnabled: Boolean): OpenImeSettingsPlan {
+        return if (!isImeEnabled) {
+            OpenImeSettingsPlan(
+                armForegroundEnableWatcher = true,
+                armAutoPickerOnReturn = true
+            )
+        } else {
+            OpenImeSettingsPlan(
+                armForegroundEnableWatcher = false,
+                armAutoPickerOnReturn = false
+            )
+        }
+    }
+
+    fun shouldShowStep1FallbackRow(isImeEnabled: Boolean, isImeSelected: Boolean): Boolean {
+        return isImeEnabled && !isImeSelected
+    }
+
+    fun switchInSettingsFallbackLabel(lang: AppLang): String = AppStrings.pick(
+        lang,
+        "未弹出菜单？去系统设置切换 ›",
+        "Menu didn't appear? Switch in Settings ›",
+        "未彈出選單？去系統設定切換 ›"
+    )
+
+    fun skipForNowFallbackLabel(lang: AppLang): String = AppStrings.pick(
+        lang,
+        "稍后切换，先进入应用 ›",
+        "Skip for now ›",
+        "稍後切換，先進入應用 ›"
+    )
+}
+
+internal object OnboardingPinyinDictFlowHelper {
+    const val PACK_RIME_ICE_FULL = "rime_ice_full"
+    const val PACK_TENCENT_VEC = "tencent_vec"
+    const val PACK_BIG_CHARSET_41448 = "big_charset_41448"
+    const val PACK_GRAM_BGC = "zh-hans-t-essay-bgc-compact"
+    const val PACK_GRAM_BGW = "zh-hans-t-essay-bgw-compact"
+    const val PACK_GRAM_WANXIANG = "wanxiang-lts-zh-hans"
+    const val BUILTIN_RIME_ICE_ID = "__builtin_rime_ice__"
+    const val BUILTIN_FLYPY_TABLE_ID = "__builtin_flypy_table__"
+    val PINYIN_CUSTOM_PRESET_IDS: Set<String> = setOf("luna_pinyin", "pinyin_simp")
+
+    data class PackOptionSpec(
+        val id: String,
+        val isGrammarGroup: Boolean,
+        val sizeMb: Double,
+        val defaultChecked: Boolean
+    )
+
+    data class EnqueuePlan(
+        val downloadFullRimeIce: Boolean,
+        val downloadTencentVec: Boolean,
+        val grammarModelId: String?,
+        val downloadBigCharset41448: Boolean = false
+    ) {
+        val hasAnyTask: Boolean
+            get() = downloadFullRimeIce ||
+                downloadTencentVec ||
+                downloadBigCharset41448 ||
+                !grammarModelId.isNullOrBlank()
+    }
+
+    val PACK_SPECS: List<PackOptionSpec> = listOf(
+        PackOptionSpec(id = PACK_RIME_ICE_FULL, isGrammarGroup = false, sizeMb = 15.7, defaultChecked = true),
+        PackOptionSpec(id = PACK_TENCENT_VEC, isGrammarGroup = false, sizeMb = 17.3, defaultChecked = false),
+        PackOptionSpec(id = PACK_BIG_CHARSET_41448, isGrammarGroup = false, sizeMb = 0.4, defaultChecked = false),
+        PackOptionSpec(id = PACK_GRAM_BGC, isGrammarGroup = true, sizeMb = 10.0, defaultChecked = true),
+        PackOptionSpec(id = PACK_GRAM_BGW, isGrammarGroup = true, sizeMb = 39.0, defaultChecked = false),
+        PackOptionSpec(id = PACK_GRAM_WANXIANG, isGrammarGroup = true, sizeMb = 366.0, defaultChecked = false)
+    )
+
+    private val GRAMMAR_PACK_IDS: Set<String> = PACK_SPECS.filter { it.isGrammarGroup }.map { it.id }.toSet()
+
+    fun isPinyinChoice(
+        choice: OnboardingTypingChoice,
+        pinyinVariantId: String = BUILTIN_RIME_ICE_ID
+    ): Boolean {
+        if (choice == OnboardingTypingChoice.PINYIN_26) {
+            return pinyinVariantId == BUILTIN_RIME_ICE_ID
+        }
+        return choice == OnboardingTypingChoice.PINYIN_T9 ||
+            choice == OnboardingTypingChoice.DOUBLE_FLYPY
+    }
+
+    fun totalSteps(
+        choice: OnboardingTypingChoice,
+        pinyinVariantId: String = BUILTIN_RIME_ICE_ID
+    ): Int {
+        return if (isPinyinChoice(choice, pinyinVariantId)) 5 else 4
+    }
+
+    fun resolveStage(
+        step: Int,
+        choice: OnboardingTypingChoice,
+        pinyinVariantId: String = BUILTIN_RIME_ICE_ID
+    ): OnboardingStage {
+        val hasDictStep = isPinyinChoice(choice, pinyinVariantId)
+        val clamped = step.coerceIn(0, totalSteps(choice, pinyinVariantId) - 1)
+        return if (hasDictStep) {
+            when (clamped) {
+                0 -> OnboardingStage.ENABLE_SWITCH
+                1 -> OnboardingStage.TYPING_SCHEME
+                2 -> OnboardingStage.PINYIN_DICT_PACKS
+                3 -> OnboardingStage.VOICE_AI_ROUTE
+                else -> OnboardingStage.LIVE_TRIAL
+            }
+        } else {
+            when (clamped) {
+                0 -> OnboardingStage.ENABLE_SWITCH
+                1 -> OnboardingStage.TYPING_SCHEME
+                2 -> OnboardingStage.VOICE_AI_ROUTE
+                else -> OnboardingStage.LIVE_TRIAL
+            }
+        }
+    }
+
+    fun stepIndexForStage(
+        stage: OnboardingStage,
+        choice: OnboardingTypingChoice,
+        pinyinVariantId: String = BUILTIN_RIME_ICE_ID
+    ): Int {
+        val hasDictStep = isPinyinChoice(choice, pinyinVariantId)
+        return when (stage) {
+            OnboardingStage.ENABLE_SWITCH -> 0
+            OnboardingStage.TYPING_SCHEME -> 1
+            OnboardingStage.PINYIN_DICT_PACKS -> if (hasDictStep) 2 else 1
+            OnboardingStage.VOICE_AI_ROUTE -> if (hasDictStep) 3 else 2
+            OnboardingStage.LIVE_TRIAL -> if (hasDictStep) 4 else 3
+        }
+    }
+
+    fun defaultSelectedIds(
+        hasFullRimeIce: Boolean = false,
+        hasTencentVec: Boolean = false,
+        installedGrammarId: String? = null,
+        hasBigCharset41448: Boolean = false
+    ): Set<String> {
+        val out = LinkedHashSet<String>()
+        if (!hasFullRimeIce) {
+            out.add(PACK_RIME_ICE_FULL)
+        }
+        if (installedGrammarId.isNullOrBlank()) {
+            out.add(PACK_GRAM_BGC)
+        }
+        if (hasTencentVec) {
+            out.remove(PACK_TENCENT_VEC)
+        }
+        if (hasBigCharset41448) {
+            out.remove(PACK_BIG_CHARSET_41448)
+        }
+        return out
+    }
+
+    fun togglePack(currentSelected: Set<String>, packId: String): Set<String> {
+        val spec = PACK_SPECS.firstOrNull { it.id == packId } ?: return currentSelected
+        val next = LinkedHashSet(currentSelected)
+        if (packId in next) {
+            next.remove(packId)
+        } else {
+            if (spec.isGrammarGroup) {
+                next.removeAll(GRAMMAR_PACK_IDS)
+            }
+            next.add(packId)
+        }
+        return next
+    }
+
+    fun totalSelectedMb(selectedIds: Set<String>): Double {
+        return PACK_SPECS.filter { it.id in selectedIds }.sumOf { it.sizeMb }
+    }
+
+    fun buildEnqueuePlan(selectedIds: Set<String>): EnqueuePlan {
+        val gram = PACK_SPECS.firstOrNull { it.isGrammarGroup && it.id in selectedIds }?.id
+        return EnqueuePlan(
+            downloadFullRimeIce = PACK_RIME_ICE_FULL in selectedIds,
+            downloadTencentVec = PACK_TENCENT_VEC in selectedIds,
+            grammarModelId = gram,
+            downloadBigCharset41448 = PACK_BIG_CHARSET_41448 in selectedIds
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OnboardingFlowScreen(
+    repository: AppRepository,
+    aiEngine: AiPipelineEngine,
+    preferDomesticProviders: Boolean = OnboardingProviderOrderHelper.isSimplifiedChineseLocale(),
+    privacyFooterSlot: (@Composable () -> Unit)? = null,
+    onCompleteOnboarding: () -> Unit
+) {
+    val context = LocalContext.current
+    val appLang = LocalAppLanguage.current
+    val effectivePreferDomestic = preferDomesticProviders && appLang == AppLang.ZH_CN
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val windowInfo = LocalWindowInfo.current
+    val scope = rememberCoroutineScope()
+
+    val settings by repository.settings.collectAsState()
+    val registrySnapshot = rememberLocalModelRegistrySnapshot()
+    val rimeDataManager = remember { TypeFreeApp.instance.rimeDataManager }
+
+    var isImeEnabled by remember { mutableStateOf(isSystemImeEnabled(context)) }
+    var isImeSelected by remember { mutableStateOf(isSystemImeSelected(context)) }
+    var hasMicPermission by remember { mutableStateOf(hasMicRecordPermission(context)) }
+
+    var currentStep by rememberSaveable {
+        mutableIntStateOf(if (isSystemImeEnabled(context) && isSystemImeSelected(context)) 1 else 0)
+    }
+    var waitingForSystemImeEnable by rememberSaveable { mutableStateOf(false) }
+    var autoTriggerPickerPending by rememberSaveable { mutableStateOf(false) }
+    var hasAutoAdvancedFromStep1 by rememberSaveable { mutableStateOf(false) }
+
+    // Step 2 state
+    var selectedTypingChoice by rememberSaveable(appLang == AppLang.EN) {
+        mutableStateOf(
+            if (appLang == AppLang.EN) OnboardingTypingChoice.ENGLISH_QWERTY else OnboardingTypingChoice.PINYIN_26
+        )
+    }
+    val orderedPresets = remember {
+        val priority = listOf("tigress", "tiger", "wubi86", "xkjd6")
+        PresetSchemaCatalog.BUILT_IN_PRESETS.sortedBy { p ->
+            val idx = priority.indexOf(p.id)
+            if (idx >= 0) idx else 99
+        }
+    }
+    var selectedPresetId by rememberSaveable {
+        mutableStateOf(orderedPresets.firstOrNull()?.id ?: "tigress")
+    }
+    var customZipImportedLabel by rememberSaveable { mutableStateOf<String?>(null) }
+    var isApplyingScheme by remember { mutableStateOf(false) }
+
+    // Step 3 state
+    val ramTier = remember(context) { DeviceRamTierResolver.resolveRamTier(context) }
+    val canDownload08b = remember {
+        LocalInferenceEngineRegistry.hasDownloadableSlmSource(OfflineModelCatalog.ID_SLM_CORE_0_8B)
+    }
+    var selectedVoiceRoute by rememberSaveable {
+        mutableStateOf(OnboardingVoiceRouteStepHelper.INITIAL_EXPANDED_ROUTE)
+    }
+    var include08bPolish by rememberSaveable {
+        mutableStateOf(ramTier != RamTier.LOW_6GB)
+    }
+    val orderedCloudSpecs = remember(effectivePreferDomestic) {
+        OnboardingVoiceRouteStepHelper.minimalCloudProviders(
+            OnboardingProviderOrderHelper.orderedCloudProviders(effectivePreferDomestic)
+        )
+    }
+    var selectedCloudProviderId by rememberSaveable(effectivePreferDomestic) {
+        mutableStateOf(orderedCloudSpecs.firstOrNull()?.id ?: UnifiedProviderCatalog.ID_DEEPSEEK)
+    }
+    var cloudApiKeyInput by rememberSaveable { mutableStateOf("") }
+    var cloudCustomBaseUrl by rememberSaveable { mutableStateOf("") }
+    var showApiKeyPlain by rememberSaveable { mutableStateOf(false) }
+    var isVerifyingCloudKey by remember { mutableStateOf(false) }
+    var cloudVerifyError by remember { mutableStateOf<String?>(null) }
+    var showKeyGuideDialog by remember { mutableStateOf(false) }
+
+    // Step 4 state
+    var step3Result by rememberSaveable { mutableStateOf(OnboardingStep3Result.SKIPPED_TYPING_ONLY) }
+    var trialText by rememberSaveable { mutableStateOf("") }
+    var pendingAfterMicAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasMicPermission = granted
+        val action = pendingAfterMicAction
+        pendingAfterMicAction = null
+        action?.invoke()
+    }
+
+    val zipPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            isApplyingScheme = true
+            scope.launch {
+                try {
+                    val imported = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            rimeDataManager.importEnhancedSchemaPackage(stream)
+                        } ?: throw IllegalArgumentException("无法读取所选方案包")
+                    }
+                    TypeFreeApp.instance.rimeInputEngine.setInputScheme(InputScheme.RIME_CUSTOM)
+                    repository.updateSettings { it.copy(inputScheme = InputScheme.RIME_CUSTOM) }
+                    val name = imported.displayName.ifBlank { "自定义方案" }
+                    customZipImportedLabel = name
+                    selectedPresetId = "__imported_zip__"
+                    Toast.makeText(context, "✓ 已导入「$name」", Toast.LENGTH_SHORT).show()
+                } catch (e: Exception) {
+                    Toast.makeText(context, "导入失败：${e.message ?: "格式不支持"}", Toast.LENGTH_LONG).show()
+                } finally {
+                    isApplyingScheme = false
+                }
+            }
+        }
+    }
+
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var hiddenPickerEditText by remember { mutableStateOf<EditText?>(null) }
+    val pickerCoordinatorSession = remember { ImePickerFocusCoordinator.Session() }
+
+    fun showSystemImePicker() {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showInputMethodPicker()
+    }
+
+    fun refreshSystemImeStatus() {
+        isImeEnabled = isSystemImeEnabled(context)
+        isImeSelected = isSystemImeSelected(context)
+        hasMicPermission = hasMicRecordPermission(context)
+    }
+
+    DisposableEffect(lifecycleOwner, context) {
+        isLifecycleResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        val observer = LifecycleEventObserver { owner, event ->
+            isLifecycleResumed = owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+            if (event == Lifecycle.Event.ON_RESUME) {
+                refreshSystemImeStatus()
+                waitingForSystemImeEnable = false
+            }
+        }
+        val defaultImeObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                refreshSystemImeStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                Settings.Secure.getUriFor(Settings.Secure.DEFAULT_INPUT_METHOD),
+                false,
+                defaultImeObserver
+            )
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            runCatching {
+                context.contentResolver.unregisterContentObserver(defaultImeObserver)
+            }
+        }
+    }
+
+    LaunchedEffect(windowInfo.isWindowFocused) {
+        if (windowInfo.isWindowFocused) {
+            refreshSystemImeStatus()
+        }
+    }
+
+    LaunchedEffect(
+        currentStep,
+        autoTriggerPickerPending,
+        windowInfo.isWindowFocused,
+        isLifecycleResumed,
+        isImeEnabled,
+        isImeSelected
+    ) {
+        val initialGate = ImePickerFocusCoordinator.GateState(
+            currentStep = currentStep,
+            autoTriggerPending = autoTriggerPickerPending,
+            isWindowFocused = windowInfo.isWindowFocused,
+            isResumed = isLifecycleResumed && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+            isImeEnabled = isImeEnabled,
+            isImeSelected = isImeSelected
+        )
+        pickerCoordinatorSession.runAutoTriggerWhenSettled(
+            initialState = initialGate,
+            recheckState = {
+                refreshSystemImeStatus()
+                ImePickerFocusCoordinator.GateState(
+                    currentStep = currentStep,
+                    autoTriggerPending = autoTriggerPickerPending,
+                    isWindowFocused = windowInfo.isWindowFocused,
+                    isResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED),
+                    isImeEnabled = isSystemImeEnabled(context),
+                    isImeSelected = isSystemImeSelected(context)
+                )
+            },
+            onConsumePending = { autoTriggerPickerPending = false },
+            anchorProvider = { hiddenPickerEditText?.asImePickerFocusAnchor() },
+            shouldStillShowPicker = { currentStep == 0 && !isSystemImeSelected(context) },
+            showPicker = { showSystemImePicker() }
+        )
+    }
+
+    // Active 300ms foreground watcher while user is inside System Input Method Settings
+    LaunchedEffect(waitingForSystemImeEnable) {
+        if (!waitingForSystemImeEnable) return@LaunchedEffect
+        repeat(300) {
+            delay(300L)
+            if (isSystemImeEnabled(context)) {
+                isImeEnabled = true
+                waitingForSystemImeEnable = false
+                autoTriggerPickerPending = true
+                runCatching {
+                    val backToApp = Intent(context, MainActivity::class.java).apply {
+                        addFlags(
+                            Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                                Intent.FLAG_ACTIVITY_NEW_TASK
+                        )
+                    }
+                    context.startActivity(backToApp)
+                }
+                return@LaunchedEffect
+            }
+        }
+        waitingForSystemImeEnable = false
+    }
+
+    // Auto-advance from Step 1 to Step 2 once both enabled & selected
+    LaunchedEffect(currentStep, isImeEnabled, isImeSelected) {
+        if (currentStep == 0 && isImeEnabled && isImeSelected && !hasAutoAdvancedFromStep1) {
+            hasAutoAdvancedFromStep1 = true
+            delay(400L)
+            currentStep = 1
+        }
+    }
+
+    BackHandler(enabled = currentStep > 0) {
+        currentStep = (currentStep - 1).coerceAtLeast(0)
+    }
+
+    val readiness = remember(settings, registrySnapshot) {
+        SetupStatsHelper.resolveReadiness(settings, registrySnapshot)
+    }
+
+    fun finishOnboarding() {
+        val isReadyNow = SetupStatsHelper.resolveReadiness(repository.settings.value, registrySnapshot) !is ReadinessState.NotReady
+        repository.updateSettings { curr ->
+            curr.copy(
+                onboardingCompleted = true,
+                lastKeyboardTab = if (isReadyNow) "VOICE" else "QWERTY"
+            )
+        }
+        onCompleteOnboarding()
+    }
+
+    var selectedPinyinPackIdsList by rememberSaveable {
+        mutableStateOf(
+            OnboardingPinyinDictFlowHelper.defaultSelectedIds(
+                hasFullRimeIce = rimeDataManager.hasFullRimeIceDictionary(),
+                hasTencentVec = rimeDataManager.hasTencentRimeIceDictionary(),
+                installedGrammarId = rimeDataManager.installedGrammarModelId(),
+                hasBigCharset41448 = rimeDataManager.hasBigCharset41448Dictionary()
+            ).toList()
+        )
+    }
+    val selectedPinyinPackIds = remember(selectedPinyinPackIdsList) { selectedPinyinPackIdsList.toSet() }
+    var selectedDoublePinyinLayoutName by rememberSaveable {
+        mutableStateOf(settings.doublePinyinLayout.name)
+    }
+    val selectedDoublePinyinLayout = remember(selectedDoublePinyinLayoutName) {
+        runCatching { com.typefree.ime.data.DoublePinyinLayout.valueOf(selectedDoublePinyinLayoutName) }
+            .getOrDefault(com.typefree.ime.data.DoublePinyinLayout.FLYPY)
+    }
+
+    val totalSteps = OnboardingPinyinDictFlowHelper.totalSteps(selectedTypingChoice)
+    val safeStep = currentStep.coerceIn(0, totalSteps - 1)
+    val activeStage = OnboardingPinyinDictFlowHelper.resolveStage(safeStep, selectedTypingChoice)
+
+    val stepProgress by animateFloatAsState(
+        targetValue = (safeStep + 1).toFloat() / totalSteps.toFloat(),
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "onboardingProgress"
+    )
+
+    Surface(
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground
+    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+    if (ImePickerFocusCoordinator.shouldMountHiddenFocusAnchor(currentStep, isImeSelected)) {
+        DisposableEffect(Unit) {
+            onDispose {
+                hiddenPickerEditText = null
+            }
+        }
+        AndroidView(
+            modifier = Modifier
+                .size(1.dp)
+                .alpha(0f),
+            factory = { viewContext ->
+                EditText(viewContext).apply {
+                    configureHiddenImePickerEditText(this)
+                    hiddenPickerEditText = this
+                }
+            },
+            update = { editText ->
+                hiddenPickerEditText = editText
+            }
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        // Pinned Top Bar (Always above soft keyboard in Step 4)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (safeStep > 0) {
+                        TextButton(
+                            onClick = { currentStep = (safeStep - 1).coerceAtLeast(0) },
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                                contentDescription = tr("上一步", "Back", "上一步"),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(tr("上一步", "Back", "上一步"), style = MaterialTheme.typography.labelLarge)
+                        }
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = TypeFreeIcons.LogoMark,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        Text(
+                            text = "TypeFree",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    Text(
+                        text = "${safeStep + 1} / $totalSteps",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                when (activeStage) {
+                    OnboardingStage.PINYIN_DICT_PACKS -> {
+                        TextButton(
+                            onClick = {
+                                currentStep = OnboardingPinyinDictFlowHelper.stepIndexForStage(
+                                    OnboardingStage.VOICE_AI_ROUTE,
+                                    selectedTypingChoice
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = tr("先用内置词库 ›", "Built-in Only ›", "先用內建詞庫 ›"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    OnboardingStage.VOICE_AI_ROUTE -> {
+                        TextButton(
+                            onClick = {
+                                repository.updateSettings { it.copy(lastKeyboardTab = "QWERTY") }
+                                step3Result = OnboardingStep3Result.SKIPPED_TYPING_ONLY
+                                currentStep = OnboardingPinyinDictFlowHelper.stepIndexForStage(
+                                    OnboardingStage.LIVE_TRIAL,
+                                    selectedTypingChoice
+                                )
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = tr("先纯打字 ›", "Typing Only ›", "先純打字 ›"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    OnboardingStage.LIVE_TRIAL -> {
+                        Button(
+                            onClick = { finishOnboarding() },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+                        ) {
+                            Text(
+                                text = tr("完成，进入首页", "Finish", "完成，進入首頁"),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    else -> Unit
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { stepProgress },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape),
+                color = LocalTypeFreeKeyboardPalette.current.panelAccent,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                drawStopIndicator = {}
+            )
+        }
+
+        // Animated Step Content
+        AnimatedContent(
+            targetState = safeStep,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            transitionSpec = {
+                val forward = targetState >= initialState
+                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(340)
+                val direction = if (forward) 1 else -1
+                (slideInHorizontally(slideSpec) { direction * it / 10 } +
+                    fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(slideSpec) { -direction * it / 10 } +
+                        fadeOut(tween(180)))
+            },
+            label = "onboardingStepTransition"
+        ) { step ->
+            when (OnboardingPinyinDictFlowHelper.resolveStage(step, selectedTypingChoice)) {
+                OnboardingStage.ENABLE_SWITCH -> OnboardingStep1EnableAndSwitch(
+                    isImeEnabled = isImeEnabled,
+                    isImeSelected = isImeSelected,
+                    privacyFooterSlot = privacyFooterSlot,
+                    onOpenSystemImeSettings = {
+                        val currentlyEnabled = isSystemImeEnabled(context)
+                        isImeEnabled = currentlyEnabled
+                        val plan = OnboardingStep1FallbackHelper.resolveOpenImeSettingsPlan(currentlyEnabled)
+                        waitingForSystemImeEnable = plan.armForegroundEnableWatcher
+                        autoTriggerPickerPending = plan.armAutoPickerOnReturn
+                        openImeSettings(context)
+                    },
+                    onShowImePicker = {
+                        refreshSystemImeStatus()
+                        pickerCoordinatorSession.triggerManual(
+                            currentStep = currentStep,
+                            isImeEnabled = isSystemImeEnabled(context),
+                            isImeSelected = isSystemImeSelected(context),
+                            onClearPendingAuto = { autoTriggerPickerPending = false },
+                            anchor = hiddenPickerEditText?.asImePickerFocusAnchor(),
+                            shouldStillShowPicker = { currentStep == 0 && !isSystemImeSelected(context) },
+                            showPicker = { showSystemImePicker() }
+                        )
+                    },
+                    onManualNext = {
+                        waitingForSystemImeEnable = false
+                        autoTriggerPickerPending = false
+                        currentStep = 1
+                    }
+                )
+
+                OnboardingStage.TYPING_SCHEME -> OnboardingStep2TypingScheme(
+                    selectedChoice = selectedTypingChoice,
+                    onSelectChoice = { selectedTypingChoice = it },
+                    selectedDoublePinyinLayout = selectedDoublePinyinLayout,
+                    onSelectDoublePinyinLayout = { layout ->
+                        selectedDoublePinyinLayoutName = layout.name
+                        selectedTypingChoice = OnboardingTypingChoice.DOUBLE_FLYPY
+                    },
+                    presets = orderedPresets,
+                    selectedPresetId = selectedPresetId,
+                    importedZipLabel = customZipImportedLabel,
+                    isApplying = isApplyingScheme,
+                    onSelectPreset = { id -> selectedPresetId = id },
+                    onPickLocalZip = {
+                        zipPickerLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    onConfirmNext = {
+                        isApplyingScheme = true
+                        scope.launch {
+                            try {
+                                when (selectedTypingChoice) {
+                                    OnboardingTypingChoice.ENGLISH_QWERTY -> {
+                                        repository.updateSettings {
+                                            it.copy(
+                                                flypyEnabled = false,
+                                                lastQwertyIsChinese = false,
+                                                englishAutoCap = true,
+                                                englishAutoCorrect = true
+                                            )
+                                        }
+                                    }
+                                    OnboardingTypingChoice.PINYIN_26 -> applyBuiltinScheme(repository, rimeDataManager, InputScheme.RIME_PINYIN)
+                                    OnboardingTypingChoice.PINYIN_T9 -> applyBuiltinScheme(repository, rimeDataManager, InputScheme.RIME_T9_PINYIN)
+                                    OnboardingTypingChoice.DOUBLE_FLYPY -> applyBuiltinScheme(
+                                        repository = repository,
+                                        rimeDataManager = rimeDataManager,
+                                        scheme = InputScheme.RIME_DOUBLE_PINYIN_FLYPY,
+                                        doublePinyinLayout = selectedDoublePinyinLayout
+                                    )
+                                    OnboardingTypingChoice.CODETABLE -> {
+                                        if (selectedPresetId != "__imported_zip__") {
+                                            val preset = orderedPresets.firstOrNull { it.id == selectedPresetId }
+                                            if (preset != null) {
+                                                withContext(Dispatchers.IO) {
+                                                    rimeDataManager.installPresetSchema(context, preset.assetPath)
+                                                }
+                                            }
+                                        }
+                                        TypeFreeApp.instance.rimeInputEngine.setInputScheme(InputScheme.RIME_CUSTOM)
+                                        repository.updateSettings {
+                                            it.copy(
+                                                inputScheme = InputScheme.RIME_CUSTOM,
+                                                flypyEnabled = true,
+                                                lastQwertyIsChinese = true
+                                            )
+                                        }
+                                    }
+                                }
+                                currentStep = 2
+                            } catch (e: Exception) {
+                                Toast.makeText(
+                                    context,
+                                    AppStrings.pick(appLang, "切换方案失败：${e.message}", "Failed to switch layout: ${e.message}", "切換方案失敗：${e.message}"),
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            } finally {
+                                isApplyingScheme = false
+                            }
+                        }
+                    }
+                )
+
+                OnboardingStage.PINYIN_DICT_PACKS -> OnboardingStepPinyinDictPacks(
+                    selectedIds = selectedPinyinPackIds,
+                    hasFullRimeIceInstalled = rimeDataManager.hasFullRimeIceDictionary(),
+                    hasTencentVecInstalled = rimeDataManager.hasTencentRimeIceDictionary(),
+                    hasBigCharset41448Installed = rimeDataManager.hasBigCharset41448Dictionary(),
+                    installedGrammarId = rimeDataManager.installedGrammarModelId(),
+                    onTogglePack = { packId ->
+                        selectedPinyinPackIdsList = OnboardingPinyinDictFlowHelper
+                            .togglePack(selectedPinyinPackIds, packId)
+                            .toList()
+                    },
+                    onConfirmAndContinue = {
+                        val plan = OnboardingPinyinDictFlowHelper.buildEnqueuePlan(selectedPinyinPackIds)
+                        if (plan.hasAnyTask) {
+                            rimeDataManager.enqueueOnboardingPinyinPacksAsync(
+                                downloadFullRimeIce = plan.downloadFullRimeIce,
+                                downloadTencentVec = plan.downloadTencentVec,
+                                grammarModelId = plan.grammarModelId,
+                                downloadBigCharset41448 = plan.downloadBigCharset41448
+                            )
+                            Toast.makeText(
+                                context,
+                                AppStrings.pick(
+                                    appLang,
+                                    "✓ 已加入后台加速下载队列，下载期间可正常打字",
+                                    "✓ Queued in background — built-in dictionary works immediately",
+                                    "✓ 已加入背景加速下載佇列，下載期間可正常打字"
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        currentStep = OnboardingPinyinDictFlowHelper.stepIndexForStage(
+                            OnboardingStage.VOICE_AI_ROUTE,
+                            selectedTypingChoice
+                        )
+                    }
+                )
+
+                OnboardingStage.VOICE_AI_ROUTE -> OnboardingStep3VoiceAndAiRoute(
+                    selectedRoute = selectedVoiceRoute,
+                    onSelectRoute = { tapped ->
+                        selectedVoiceRoute = OnboardingVoiceRouteStepHelper.toggleExpandedRoute(selectedVoiceRoute, tapped)
+                        cloudVerifyError = null
+                    },
+                    ramTier = ramTier,
+                    canDownload08b = canDownload08b,
+                    include08bPolish = include08bPolish,
+                    onToggle08bPolish = { include08bPolish = it },
+                    cloudSpecs = orderedCloudSpecs,
+                    selectedCloudProviderId = selectedCloudProviderId,
+                    onSelectCloudProvider = { pid ->
+                        selectedCloudProviderId = pid
+                        val savedCred = UnifiedProviderCatalog.hydrateVaultFromSettings(settings)[pid]
+                        cloudApiKeyInput = savedCred?.apiKey.orEmpty()
+                        cloudCustomBaseUrl = savedCred?.customBaseUrl.orEmpty()
+                        cloudVerifyError = null
+                    },
+                    apiKeyInput = cloudApiKeyInput,
+                    onApiKeyChange = {
+                        cloudApiKeyInput = it
+                        cloudVerifyError = null
+                    },
+                    showApiKeyPlain = showApiKeyPlain,
+                    onToggleShowKey = { showApiKeyPlain = !showApiKeyPlain },
+                    isVerifyingKey = isVerifyingCloudKey,
+                    verifyError = cloudVerifyError,
+                    onPasteKey = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                        if (clip.isNotEmpty()) {
+                            cloudApiKeyInput = clip
+                            cloudVerifyError = null
+                        } else {
+                            Toast.makeText(context, "剪贴板为空", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onOpenKeyGuide = { showKeyGuideDialog = true },
+                    onSkipTypingOnly = {
+                        repository.updateSettings { it.copy(lastKeyboardTab = "QWERTY") }
+                        step3Result = OnboardingStep3Result.SKIPPED_TYPING_ONLY
+                        currentStep = OnboardingPinyinDictFlowHelper.stepIndexForStage(
+                            OnboardingStage.LIVE_TRIAL,
+                            selectedTypingChoice
+                        )
+                    },
+                    onActivateOffline = {
+                        val proceedOffline = {
+                            val asrId = OfflineModelCatalog.ID_ASR_SENSEVOICE_SMALL
+                            val slmId = OfflineModelCatalog.ID_SLM_CORE_0_8B
+                            val asrInstalled = registrySnapshot.isInstalled(asrId)
+                            val wantSlm = include08bPolish && (canDownload08b || registrySnapshot.isInstalled(slmId))
+                            val slmInstalled = registrySnapshot.isInstalled(slmId)
+
+                            if (!asrInstalled) {
+                                runCatching {
+                                    ModelDownloadWorker.enqueueDownload(context, asrId, allowDeleteExistingFirst = false)
+                                }
+                            }
+                            if (wantSlm && !slmInstalled && canDownload08b) {
+                                runCatching {
+                                    ModelDownloadWorker.enqueueDownload(context, slmId, allowDeleteExistingFirst = false)
+                                }
+                            }
+
+                            val enableSlmSlot = wantSlm && registrySnapshot.slmEngineAvailable
+                            repository.updateSettings { curr ->
+                                curr.copy(
+                                    llmConfig = curr.llmConfig.copy(enabled = enableSlmSlot),
+                                    offlineConfig = curr.offlineConfig.copy(
+                                        mode = OfflineMode.OFFLINE_ONLY,
+                                        asrSlotOn = true,
+                                        slmSlotOn = enableSlmSlot,
+                                        selectedAsrModelId = asrId,
+                                        selectedSlmModelId = if (enableSlmSlot) slmId else curr.offlineConfig.selectedSlmModelId
+                                    ),
+                                    lastKeyboardTab = if (asrInstalled) "VOICE" else "QWERTY"
+                                )
+                            }
+                            step3Result = if (asrInstalled) {
+                                OnboardingStep3Result.VOICE_READY
+                            } else {
+                                OnboardingStep3Result.OFFLINE_DOWNLOADING
+                            }
+                            currentStep = OnboardingPinyinDictFlowHelper.stepIndexForStage(
+                                OnboardingStage.LIVE_TRIAL,
+                                selectedTypingChoice
+                            )
+                        }
+
+                        if (hasMicRecordPermission(context)) {
+                            proceedOffline()
+                        } else {
+                            pendingAfterMicAction = proceedOffline
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    },
+                    onVerifyAndActivateCloud = {
+                        val cleanKey = cloudApiKeyInput.trim()
+                        val isCustom = selectedCloudProviderId == UnifiedProviderCatalog.ID_CUSTOM
+                        val cleanUrl = cloudCustomBaseUrl.trim().ifBlank { "https://api.openai.com/v1" }
+                        val isLocalUrl = isCustom && AiPipelineEngine.isLocalEndpoint(cleanUrl)
+                        if (cleanKey.isEmpty() && !isLocalUrl) {
+                            cloudVerifyError = AppStrings.pick(
+                                appLang,
+                                "请先粘贴对应平台的 API Key",
+                                "Please paste a valid API Key first",
+                                "請先貼上對應平台的 API Key"
+                            )
+                            return@OnboardingStep3VoiceAndAiRoute
+                        }
+
+                        isVerifyingCloudKey = true
+                        cloudVerifyError = null
+                        scope.launch {
+                            val spec = UnifiedProviderCatalog.specFor(selectedCloudProviderId)
+                            val probeBaseUrl = if (isCustom) cleanUrl else spec.defaultBaseUrl
+                            val probeRes = aiEngine.fetchAvailableModels(
+                                slot = ModelCapabilitySlot.LLM,
+                                baseUrl = probeBaseUrl,
+                                apiKey = cleanKey,
+                                protocol = spec.defaultMultimodalProtocol.takeIf { spec.supportsMultimodal }
+                                    ?: MultimodalProtocol.OPENAI_AUDIO_CHAT
+                            )
+
+                            val errText = probeRes.exceptionOrNull()?.message.orEmpty()
+                            val isHardAuthError = errText.contains("401") ||
+                                errText.contains("403") ||
+                                errText.contains("invalid", ignoreCase = true) ||
+                                errText.contains("API key not valid", ignoreCase = true)
+
+                            isVerifyingCloudKey = false
+                            if (probeRes.isFailure && isHardAuthError) {
+                                cloudVerifyError = AppStrings.pick(
+                                    appLang,
+                                    "密钥校验未通过，请确认 API Key 是否完整有效（$errText）",
+                                    "API key verification failed — please check your key ($errText)",
+                                    "金鑰校驗未通過，請確認 API Key 是否完整有效（$errText）"
+                                )
+                                return@launch
+                            }
+
+                            val proceedCloud = {
+                                repository.updateSettings { curr ->
+                                    val cred = ProviderCredential(
+                                        providerId = selectedCloudProviderId,
+                                        apiKey = cleanKey,
+                                        customBaseUrl = if (isCustom) cleanUrl else curr.providerVault[selectedCloudProviderId]?.customBaseUrl.orEmpty()
+                                    )
+                                    val withCred = UnifiedProviderCatalog.updateProviderCredential(curr, cred)
+                                    val configured = UnifiedProviderCatalog.applyQuickProviderSetup(
+                                        settings = withCred,
+                                        providerId = selectedCloudProviderId,
+                                        keepExistingThirdPartyStt = false
+                                    )
+                                    configured.copy(
+                                        offlineConfig = curr.offlineConfig.copy(
+                                            mode = OfflineMode.OFF,
+                                            asrSlotOn = false,
+                                            slmSlotOn = false
+                                        ),
+                                        lastKeyboardTab = "VOICE"
+                                    )
+                                }
+                                step3Result = OnboardingStep3Result.VOICE_READY
+                                currentStep = OnboardingPinyinDictFlowHelper.stepIndexForStage(
+                                    OnboardingStage.LIVE_TRIAL,
+                                    selectedTypingChoice
+                                )
+                            }
+
+                            if (hasMicRecordPermission(context)) {
+                                proceedCloud()
+                            } else {
+                                pendingAfterMicAction = proceedCloud
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        }
+                    }
+                )
+
+                else -> OnboardingStep4LiveTrial(
+                    step3Result = step3Result,
+                    readiness = readiness,
+                    registrySnapshot = registrySnapshot,
+                    trialText = trialText,
+                    onTrialTextChange = { trialText = it },
+                    onPromoteToVoiceTabWhenReady = {
+                        repository.updateSettings { it.copy(lastKeyboardTab = "VOICE") }
+                    }
+                )
+            }
+        }
+    }
+    }
+    }
+
+    if (showKeyGuideDialog) {
+        ApiKeyQuickGuideDialog(
+            preferDomestic = effectivePreferDomestic,
+            onDismiss = { showKeyGuideDialog = false }
+        )
+    }
+}
+
+private suspend fun applyBuiltinScheme(
+    repository: AppRepository,
+    rimeDataManager: com.typefree.ime.ime.engine.RimeDataManager,
+    scheme: InputScheme,
+    doublePinyinLayout: com.typefree.ime.data.DoublePinyinLayout = repository.settings.value.doublePinyinLayout
+) {
+    repository.updateSettings {
+        it.copy(
+            inputScheme = scheme,
+            doublePinyinLayout = doublePinyinLayout,
+            flypyEnabled = true,
+            lastQwertyIsChinese = true
+        )
+    }
+    withContext(Dispatchers.IO) {
+        runCatching {
+            if (rimeDataManager.isSchemeHandledByEnhancedEngine(scheme)) {
+                rimeDataManager.activateEnhancedSchemeSync(scheme)
+            }
+            TypeFreeApp.instance.rimeInputEngine.setInputScheme(scheme, doublePinyinLayout)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnboardingStep1EnableAndSwitch(
+    isImeEnabled: Boolean,
+    isImeSelected: Boolean,
+    privacyFooterSlot: (@Composable () -> Unit)?,
+    onOpenSystemImeSettings: () -> Unit,
+    onShowImePicker: () -> Unit,
+    onManualNext: () -> Unit
+) {
+    val appLang = LocalAppLanguage.current
+    val accent = LocalTypeFreeKeyboardPalette.current.panelAccent
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            Spacer(modifier = Modifier.height(8.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = when {
+                        !isImeEnabled -> tr("启用灵言键盘", "Enable TypeFree", "啟用靈言鍵盤")
+                        !isImeSelected -> tr("切换到灵言键盘", "Select TypeFree", "切換到靈言鍵盤")
+                        else -> tr("✓ 已设为当前默认输入法", "✓ TypeFree is now active", "✓ 已設為目前預設輸入法")
+                    },
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = when {
+                        !isImeEnabled -> tr(
+                            "前往系统设置，打开「灵言 TypeFree」旁的开关。",
+                            "In keyboard settings, turn on the switch next to TypeFree.",
+                            "前往系統設定，打開「TypeFree」旁的開關。"
+                        )
+                        !isImeSelected -> tr(
+                            "在弹出的菜单中选择「灵言 TypeFree」",
+                            "Choose \"TypeFree\" in the system keyboard picker.",
+                            "在彈出的選單中選擇「TypeFree」"
+                        )
+                        else -> tr("键盘已就绪，正在进入下一步…", "Keyboard ready — advancing to next step…", "鍵盤已就緒，正在進入下一步…")
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 21.sp
+                )
+            }
+
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = ContinuousRoundedCornerShape(22.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
+            ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    repeat(2) { index ->
+                        val done = if (index == 0) isImeEnabled else isImeSelected
+                        val active = !done && (index == 0 || isImeEnabled)
+                        val tint = if (done || active) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(tint.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (index == 0) TypeFreeIcons.LogoMark else TypeFreeIcons.KeyboardGrid,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = if (index == 0) tr("启用 TypeFree", "Enable TypeFree", "啟用 TypeFree")
+                                        else tr("设为当前输入法", "Select keyboard", "設為目前輸入法"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        done -> tr("已完成", "Done", "已完成")
+                                        active -> tr("下一步", "Up next", "下一步")
+                                        else -> tr("启用后即可切换", "Available after enabling", "啟用後即可切換")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tint
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isImeEnabled) {
+                Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = tr("为什么会看到安全提示？", "Why the security notice?", "為什麼會看到安全提示？"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = tr(
+                            "输入法可以读取你输入的内容，因此 Android 会在启用第三方键盘时提醒你。只需打字时，无需开启麦克风或配置云端服务。",
+                            "Android warns you because keyboards can read what you type. Typing alone requires neither microphone access nor a cloud service.",
+                            "輸入法可以讀取你輸入的內容，因此 Android 會在啟用第三方鍵盤時提醒你。只需打字時，無需開啟麥克風或設定雲端服務。"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        lineHeight = 21.sp
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 20.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            privacyFooterSlot?.invoke()
+
+            when {
+                !isImeEnabled -> {
+                    Button(
+                        onClick = onOpenSystemImeSettings,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp),
+                        shape = ContinuousRoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = tr("打开键盘设置", "Open Keyboard Settings", "打開鍵盤設定"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                !isImeSelected -> {
+                    Button(
+                        onClick = onShowImePicker,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp),
+                        shape = ContinuousRoundedCornerShape(16.dp)
+                    ) {
+                        Text(
+                            text = tr("调出键盘选择菜单", "Select TypeFree Keyboard", "叫出鍵盤選擇選單"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    if (OnboardingStep1FallbackHelper.shouldShowStep1FallbackRow(
+                            isImeEnabled = isImeEnabled,
+                            isImeSelected = isImeSelected
+                        )
+                    ) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Text(
+                                text = OnboardingStep1FallbackHelper.switchInSettingsFallbackLabel(appLang),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onOpenSystemImeSettings)
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = "|",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f),
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 5.dp)
+                            )
+                            Text(
+                                text = OnboardingStep1FallbackHelper.skipForNowFallbackLabel(appLang),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable(onClick = onManualNext)
+                                    .padding(horizontal = 6.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+                else -> {
+                    Button(
+                        onClick = onManualNext,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp),
+                        shape = ContinuousRoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TypeFreeEmerald,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(imageVector = Icons.Default.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = tr("下一步", "Next", "下一步"),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnboardingStep2TypingScheme(
+    selectedChoice: OnboardingTypingChoice,
+    onSelectChoice: (OnboardingTypingChoice) -> Unit,
+    selectedDoublePinyinLayout: com.typefree.ime.data.DoublePinyinLayout = com.typefree.ime.data.DoublePinyinLayout.FLYPY,
+    onSelectDoublePinyinLayout: (com.typefree.ime.data.DoublePinyinLayout) -> Unit = {},
+    presets: List<PresetSchemaCatalog.PresetSchemaInfo>,
+    selectedPresetId: String,
+    importedZipLabel: String?,
+    isApplying: Boolean,
+    onSelectPreset: (String) -> Unit,
+    onPickLocalZip: () -> Unit,
+    onConfirmNext: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        val appLang = LocalAppLanguage.current
+
+        @Composable
+        fun EnglishQwertyOptionCard() {
+            MochiSelectCard(
+                selected = selectedChoice == OnboardingTypingChoice.ENGLISH_QWERTY,
+                onClick = { onSelectChoice(OnboardingTypingChoice.ENGLISH_QWERTY) },
+                accentColor = TypeFreeEmerald,
+                headerContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tr("英文 QWERTY", "English QWERTY", "英文 QWERTY"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                        }
+                        Text(
+                            text = tr(
+                                "智能纠错 · 退格撤销 · AI 语音 · 一键切中文",
+                                "Autocorrect · Backspace to undo · AI voice · Switch to Chinese",
+                                "智慧糾錯 · 退格復原 · AI 語音 · 一鍵切中文"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = tr("选择你习惯的打字方式", "Choose Your Primary Keyboard", "選擇您習慣的打字方式"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = tr(
+                        "可在「键盘」页切换或导入 Rime 方案。",
+                        "Switch layouts or import Rime schemes in Keyboard settings.",
+                        "可在「鍵盤」頁切換或匯入 Rime 方案。"
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            if (appLang == AppLang.EN) {
+                EnglishQwertyOptionCard()
+            }
+
+            MochiSelectCard(
+                selected = selectedChoice == OnboardingTypingChoice.PINYIN_26,
+                onClick = { onSelectChoice(OnboardingTypingChoice.PINYIN_26) },
+                headerContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tr("26 键全拼", "Bilingual Pinyin (26-Key QWERTY)", "26 鍵全拼"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                        }
+                        Text(
+                            text = tr("整句连打 · 动态词频联想", "Full-sentence Chinese Pinyin + 1-tap EN toggle", "整句連打 · 動態詞頻聯想"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            )
+
+            MochiSelectCard(
+                selected = selectedChoice == OnboardingTypingChoice.PINYIN_T9,
+                onClick = { onSelectChoice(OnboardingTypingChoice.PINYIN_T9) },
+                headerContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = tr("九键拼音", "9-Key Pinyin (T9)", "九鍵拼音"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = tr("单手大键位 · 拇指盲打不易误触", "Large one-handed T9 keys for thumb typing", "單手大鍵位 · 拇指盲打不易誤觸"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            )
+
+            MochiSelectCard(
+                selected = selectedChoice == OnboardingTypingChoice.DOUBLE_FLYPY,
+                onClick = { onSelectChoice(OnboardingTypingChoice.DOUBLE_FLYPY) },
+                headerContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = tr("双拼输入", "Double Pinyin (Shuangpin)", "雙拼輸入"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = AppStrings.doublePinyinLayoutShortLabel(selectedDoublePinyinLayout, appLang),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = tr("两键一字 · 内置小鹤 / 自然码 / 微软 / 搜狗 / 智能ABC / 紫光", "6 mainstream 2-stroke Chinese Shuangpin layouts built in", "兩鍵一字 · 內建小鶴 / 自然碼 / 微軟 / 搜狗 / 智慧ABC / 紫光"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                expandedContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            com.typefree.ime.data.DoublePinyinLayout.entries.forEach { layout ->
+                                val isChosen = selectedDoublePinyinLayout == layout
+                                val chipLabel = if (layout == com.typefree.ime.data.DoublePinyinLayout.FLYPY) {
+                                    tr("小鹤双拼（默认）", "Flypy (Default)", "小鶴雙拼（預設）")
+                                } else {
+                                    AppStrings.doublePinyinLayoutLabel(layout, appLang)
+                                }
+                                FilterChip(
+                                    selected = isChosen,
+                                    onClick = { onSelectDoublePinyinLayout(layout) },
+                                    label = {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                )
+                            }
+                        }
+                        if (selectedDoublePinyinLayout.usesSemicolonKey) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = TypeFreeEmerald.copy(alpha = 0.11f)
+                            ) {
+                                Text(
+                                    text = tr(
+                                        "✓ 中文态自动在 L 右侧补出「;」分号键（27 键），切英文自动恢复标准 26 键",
+                                        "✓ Automatically adds ';' next to L in Chinese mode (27-key) and restores 26-key in English",
+                                        "✓ 中文態自動在 L 右側補出「;」分號鍵（27 鍵），切英文自動恢復標準 26 鍵"
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TypeFreeEmerald,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+
+            MochiSelectCard(
+                selected = selectedChoice == OnboardingTypingChoice.CODETABLE,
+                onClick = { onSelectChoice(OnboardingTypingChoice.CODETABLE) },
+                headerContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = tr("五笔 / 虎码 / 形码方案", "Rime Codetable (Wubi / Tiger / Custom)", "五筆 / 虎碼 / 形碼方案"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = tr("定长顶屏 · 零重码肌肉记忆", "Fixed-length shape codes or custom Rime .zip schemas", "定長頂屏 · 零重碼肌肉記憶"),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
+                expandedContent = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            presets.forEachIndexed { idx, preset ->
+                                val chipLabel = if (idx == 0 && preset.id == "tigress") {
+                                    tr("虎码官方字词（默认）", "Tiger Code (Default)", "虎碼官方字詞（預設）")
+                                } else {
+                                    preset.displayName
+                                }
+                                val isChosen = selectedPresetId == preset.id
+                                FilterChip(
+                                    selected = isChosen,
+                                    onClick = { onSelectPreset(preset.id) },
+                                    label = {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (isChosen) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                )
+                            }
+
+                            val zipChosen = selectedPresetId == "__imported_zip__"
+                            FilterChip(
+                                selected = zipChosen,
+                                onClick = onPickLocalZip,
+                                label = {
+                                    Text(
+                                        text = if (zipChosen && !importedZipLabel.isNullOrBlank()) {
+                                            tr("已导入：$importedZipLabel", "Imported: $importedZipLabel", "已匯入：$importedZipLabel")
+                                        } else {
+                                            tr("导入本地 .zip 方案包", "Import .zip Schema", "匯入本機 .zip 方案包")
+                                        },
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TypeFreeEmerald,
+                                    selectedLabelColor = Color.White
+                                )
+                            )
+                        }
+                    }
+                }
+            )
+
+            if (appLang != AppLang.EN) {
+                EnglishQwertyOptionCard()
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 16.dp, bottom = 8.dp)
+        ) {
+            Button(
+                onClick = onConfirmNext,
+                enabled = !isApplying,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = ContinuousRoundedCornerShape(16.dp)
+            ) {
+                if (isApplying) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(tr("正在部署方案…", "Applying keyboard…", "正在部署方案…"), fontWeight = FontWeight.Bold)
+                } else {
+                    Text(
+                        text = tr("下一步", "Next", "下一步"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingStepPinyinDictPacks(
+    selectedIds: Set<String>,
+    hasFullRimeIceInstalled: Boolean,
+    hasTencentVecInstalled: Boolean,
+    hasBigCharset41448Installed: Boolean,
+    installedGrammarId: String?,
+    onTogglePack: (String) -> Unit,
+    onConfirmAndContinue: () -> Unit
+) {
+    data class PackCardItem(
+        val id: String,
+        val title: String,
+        val badge: String,
+        val subtitle: String,
+        val sizeMb: Double,
+        val alreadyInstalled: Boolean,
+        val isGrammarGroup: Boolean
+    )
+
+    val dictItems = listOf(
+        PackCardItem(
+            id = OnboardingPinyinDictFlowHelper.PACK_RIME_ICE_FULL,
+            title = tr("完整雾凇大词库 (base + ext + others)", "Full Rime Ice Lexicon", "完整霧凇大詞庫 (base + ext + others)"),
+            badge = if (hasFullRimeIceInstalled) tr("已安装", "Installed", "已安裝") else tr("推荐", "Recommended", "推薦"),
+            subtitle = tr(
+                "全拼/双拼/九键通用，扩充至 50 万+ 现代常用词、成语俗语与人名地名，日常打字词组覆盖最均衡",
+                "Shared by Full, Shuangpin & T9 Pinyin — 500k+ modern phrases, idioms & proper nouns for balanced everyday typing",
+                "全拼/雙拼/九鍵通用，擴充至 50 萬+ 現代常用詞、成語俗語與人名地名，日常打字詞組覆蓋最均衡"
+            ),
+            sizeMb = 15.7,
+            alreadyInstalled = hasFullRimeIceInstalled,
+            isGrammarGroup = false
+        ),
+        PackCardItem(
+            id = OnboardingPinyinDictFlowHelper.PACK_TENCENT_VEC,
+            title = tr("腾讯词向量扩展新词库", "Tencent Word-Vector Lexicon", "騰訊詞向量擴展新詞庫"),
+            badge = if (hasTencentVecInstalled) tr("已安装", "Installed", "已安裝") else tr("可选叠加", "Optional Add-on", "可選疊加"),
+            subtitle = tr(
+                "擅长互联网流行热词、影视游戏百科与行业长尾新词，适合经常输入新潮词汇与专有术语",
+                "Strong on trending slang, media/gaming titles, and domain terms — ideal if you frequently type pop culture & niche vocabulary",
+                "擅長網路流行熱詞、影視遊戲百科與產業長尾新詞，適合經常輸入新潮詞彙與專有術語"
+            ),
+            sizeMb = 17.3,
+            alreadyInstalled = hasTencentVecInstalled,
+            isGrammarGroup = false
+        ),
+        PackCardItem(
+            id = OnboardingPinyinDictFlowHelper.PACK_BIG_CHARSET_41448,
+            title = tr("41448 通用大字集", "41448 Big Charset (46k CJK)", "41448 通用大字集"),
+            badge = if (hasBigCharset41448Installed) tr("已安装", "Installed", "已安裝") else tr("可选叠加", "Optional Add-on", "可選疊加"),
+            subtitle = tr(
+                "在内置 8,105 规范字外扩充至 4.6 万字，补齐古籍生僻字、罕见人名与原生繁体异体字，排在常用字之后不干扰日常首屏",
+                "Expands built-in 8,105 chars to 46,000+ CJK glyphs (rare names, archaic texts & variants); ranked after common chars so page 1 stays clean",
+                "在內建 8,105 規範字外擴充至 4.6 萬字，補齊古籍生僻字、罕見人名與原生繁體異體字，排在常用字之後不干擾日常首屏"
+            ),
+            sizeMb = 0.4,
+            alreadyInstalled = hasBigCharset41448Installed,
+            isGrammarGroup = false
+        )
+    )
+
+    val grammarItems = listOf(
+        PackCardItem(
+            id = OnboardingPinyinDictFlowHelper.PACK_GRAM_BGC,
+            title = tr("八股文·轻量语法模型", "Essay Lite Grammar Model", "八股文·輕量語法模型"),
+            badge = if (installedGrammarId == OnboardingPinyinDictFlowHelper.PACK_GRAM_BGC) {
+                tr("已安装", "Installed", "已安裝")
+            } else {
+                tr("省流低耗", "Lite · Low RAM", "省流低耗")
+            },
+            subtitle = tr(
+                "体积最小、极省内存，适合移动流量或轻量使用，大幅减少全拼/双拼/九键长句连打同音错字",
+                "Smallest download & ultra-low RAM — great on cellular data to reduce homophone mistakes across Full, Shuangpin & T9 Pinyin",
+                "體積最小、極省記憶體，適合行動網路或輕量使用，大幅減少全拼/雙拼/九鍵長句連打同音錯字"
+            ),
+            sizeMb = 10.0,
+            alreadyInstalled = installedGrammarId == OnboardingPinyinDictFlowHelper.PACK_GRAM_BGC,
+            isGrammarGroup = true
+        ),
+        PackCardItem(
+            id = OnboardingPinyinDictFlowHelper.PACK_GRAM_BGW,
+            title = tr("八股文·标准语法模型", "Essay Standard Grammar Model", "八股文·標準語法模型"),
+            badge = if (installedGrammarId == OnboardingPinyinDictFlowHelper.PACK_GRAM_BGW) {
+                tr("已安装", "Installed", "已安裝")
+            } else {
+                tr("书面均衡", "Balanced Formal", "書面均衡")
+            },
+            subtitle = tr(
+                "经典书面与新闻语料更完整、体积适中，适合公文、邮件与正式书面写作",
+                "Richer formal & news collocation corpus with balanced footprint — well suited for documents, emails & formal writing",
+                "經典書面與新聞語料更完整、體積適中，適合公文、郵件與正式書面寫作"
+            ),
+            sizeMb = 39.0,
+            alreadyInstalled = installedGrammarId == OnboardingPinyinDictFlowHelper.PACK_GRAM_BGW,
+            isGrammarGroup = true
+        ),
+        PackCardItem(
+            id = OnboardingPinyinDictFlowHelper.PACK_GRAM_WANXIANG,
+            title = tr("万象 LTS·旗舰语法模型", "Wanxiang LTS Flagship Grammar", "萬象 LTS·旗艦語法模型"),
+            badge = if (installedGrammarId == OnboardingPinyinDictFlowHelper.PACK_GRAM_WANXIANG) {
+                tr("已安装", "Installed", "已安裝")
+            } else {
+                tr("现代语料最准", "Highest Accuracy", "現代語料最準")
+            },
+            subtitle = tr(
+                "大规模现代中文语料（国内 CNB 源加速），日常口语聊天、现代网络表达与超长整句连打上下文选词最准（建议 Wi-Fi 下载）",
+                "Large modern Chinese corpus (accelerated CNB mirror) — highest contextual accuracy for daily chat & long sentences (Wi-Fi recommended)",
+                "大規模現代中文語料（國內 CNB 源加速），日常口語聊天、現代網路表達與超長整句連打上下文選詞最準（建議 Wi-Fi 下載）"
+            ),
+            sizeMb = 366.0,
+            alreadyInstalled = installedGrammarId == OnboardingPinyinDictFlowHelper.PACK_GRAM_WANXIANG,
+            isGrammarGroup = true
+        )
+    )
+
+    val allItems = dictItems + grammarItems
+    val effectiveSelected = selectedIds.filterNot { id ->
+        allItems.firstOrNull { it.id == id }?.alreadyInstalled == true
+    }.toSet()
+    val totalMb = OnboardingPinyinDictFlowHelper.totalSelectedMb(effectiveSelected)
+    val selectedCount = effectiveSelected.size
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = tr("扩展拼音词库与整句语法模型（按需自选）", "Optional Pinyin Lexicon & Grammar Packs", "擴展拼音詞庫與整句語法模型（按需自選）"),
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Text(
+                    text = tr(
+                        "✓ 已自带离线基础词库（免下载即可打字） · 勾选后走国内加速源后台下载，无需原地等待",
+                        "✓ Built-in Pinyin dictionary is already active offline · Selected packs download in the background",
+                        "✓ 已自帶離線基礎詞庫（免下載即可打字） · 勾選後走加速源背景下載，無需原地等待"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TypeFreeEmerald,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 19.sp
+                )
+            }
+
+            Text(
+                text = tr("扩展词库与大字集（可自由多选叠加）", "Extended Lexicons & Charset (Multi-select)", "擴展詞庫與大字集（可自由多選疊加）"),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+            dictItems.forEach { item ->
+                val isChecked = item.alreadyInstalled || item.id in effectiveSelected
+                OnboardingPinyinPackCard(
+                    title = item.title,
+                    badge = item.badge,
+                    subtitle = item.subtitle,
+                    sizeMb = item.sizeMb,
+                    isChecked = isChecked,
+                    alreadyInstalled = item.alreadyInstalled,
+                    onClick = { onTogglePack(item.id) }
+                )
+            }
+
+            Text(
+                text = tr(
+                    "整句上下文语法模型（三选一，再次点击可取消不下载）",
+                    "Sentence Grammar Model (Pick one, or tap again to skip)",
+                    "整句上下文語法模型（三選一，再次點擊可取消不下載）"
+                ),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp)
+            )
+            grammarItems.forEach { item ->
+                val isChecked = item.alreadyInstalled || item.id in effectiveSelected
+                OnboardingPinyinPackCard(
+                    title = item.title,
+                    badge = item.badge,
+                    subtitle = item.subtitle,
+                    sizeMb = item.sizeMb,
+                    isChecked = isChecked,
+                    alreadyInstalled = item.alreadyInstalled,
+                    onClick = { onTogglePack(item.id) }
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 16.dp, bottom = 8.dp)
+        ) {
+            val formattedMb = "%.1f".format(Locale.US, totalMb)
+            Button(
+                onClick = onConfirmAndContinue,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+                shape = ContinuousRoundedCornerShape(16.dp)
+            ) {
+                Text(
+                    text = if (selectedCount > 0) {
+                        tr(
+                            "后台加速下载已选 ($selectedCount 项 · 约 $formattedMb MB) 并继续",
+                            "Download in Background ($selectedCount · ~$formattedMb MB) & Next",
+                            "背景加速下載已選 ($selectedCount 項 · 約 $formattedMb MB) 並繼續"
+                        )
+                    } else {
+                        tr(
+                            "暂不下载，使用内置词库继续",
+                            "Continue with Built-in Dictionary",
+                            "暫不下載，使用內建詞庫繼續"
+                        )
+                    },
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OnboardingPinyinPackCard(
+    title: String,
+    badge: String,
+    subtitle: String,
+    sizeMb: Double,
+    isChecked: Boolean,
+    alreadyInstalled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = {
+            if (!alreadyInstalled) {
+                onClick()
+            }
+        },
+        modifier = Modifier.fillMaxWidth(),
+        shape = ContinuousRoundedCornerShape(18.dp),
+        color = if (isChecked) {
+            TypeFreeEmerald.copy(alpha = 0.08f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        },
+        border = BorderStroke(
+            width = if (isChecked) 1.4.dp else 1.dp,
+            color = if (isChecked) TypeFreeEmerald else MaterialTheme.colorScheme.outline.copy(alpha = 0.42f)
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Checkbox(
+                checked = isChecked,
+                enabled = !alreadyInstalled,
+                onCheckedChange = null,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = if (isChecked) {
+                                TypeFreeEmerald.copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isChecked) TypeFreeEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (sizeMb >= 100.0) {
+                            "~%.0f MB".format(Locale.US, sizeMb)
+                        } else {
+                            "%.1f MB".format(Locale.US, sizeMb)
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 6.dp)
+                    )
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 18.sp
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OnboardingStep3VoiceAndAiRoute(
+    selectedRoute: OnboardingVoiceRoute?,
+    onSelectRoute: (OnboardingVoiceRoute) -> Unit,
+    ramTier: RamTier,
+    canDownload08b: Boolean,
+    include08bPolish: Boolean,
+    onToggle08bPolish: (Boolean) -> Unit,
+    cloudSpecs: List<UnifiedProviderSpec>,
+    selectedCloudProviderId: String,
+    onSelectCloudProvider: (String) -> Unit,
+    apiKeyInput: String,
+    onApiKeyChange: (String) -> Unit,
+    showApiKeyPlain: Boolean,
+    onToggleShowKey: () -> Unit,
+    isVerifyingKey: Boolean,
+    verifyError: String?,
+    onPasteKey: () -> Unit,
+    onOpenKeyGuide: () -> Unit,
+    onSkipTypingOnly: () -> Unit,
+    onActivateOffline: () -> Unit,
+    onVerifyAndActivateCloud: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = tr("选择语音与 AI 驱动方式", "Choose Your Voice & AI Engine", "選擇語音與 AI 驅動方式"),
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = tr(
+                    "点击下方任意路线卡片展开配置；也可先跳过，仅用键盘打字",
+                    "Tap either card below to expand and set up, or skip to use keyboard typing only.",
+                    "點擊下方任意路線卡片展開設定；也可先略過，僅用鍵盤打字"
+                ),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 20.sp
+            )
+        }
+
+        // Route Card 1: Local Offline Engine
+        val offlineExpanded = selectedRoute == OnboardingVoiceRoute.LOCAL_OFFLINE
+        MochiSelectCard(
+            selected = offlineExpanded,
+            onClick = { onSelectRoute(OnboardingVoiceRoute.LOCAL_OFFLINE) },
+            accentColor = TypeFreeEmerald,
+            headerContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = tr("本机离线引擎", "On-Device Offline AI", "本機離線引擎"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = tr("免 Key · 零费用", "No API Key · Free", "免 Key · 零費用"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = if (offlineExpanded) tr("收起 ▴", "Hide ▴", "收起 ▴") else tr("展开 ▸", "Select ▸", "展開 ▸"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = TypeFreeEmerald
+                        )
+                    }
+
+                    ProsConsLine(
+                        tag = tr("优势", "Pros", "優勢"),
+                        tagColor = TypeFreeEmerald,
+                        text = tr(
+                            "免注册填 Key、永久免费、断网可用，录音与文字 100% 不出手机",
+                            "Zero sign-up, works offline in airplane mode (Moonshine / Whisper / SenseVoice + Qwen 0.8B); audio never leaves your device.",
+                            "免註冊填 Key、永久免費、斷網可用，錄音與文字 100% 不出手機"
+                        )
+                    )
+                    ProsConsLine(
+                        tag = tr("局限", "Note", "注意"),
+                        tagColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = tr(
+                            "需下载约 163MB~680MB 模型包；长难句改写、外语互译与问 AI 深度推理弱于云端大模型",
+                            "Downloads ~163MB–680MB once (more models like Moonshine & Whisper available in Model Hub); cloud LLMs remain stronger for deep rewrites & Ask AI.",
+                            "需下載約 163MB~680MB 模型包；長難句改寫、外語互譯與問 AI 深度推理弱於雲端大模型"
+                        )
+                    )
+                }
+            },
+            expandedContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(checked = true, onCheckedChange = null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = tr(
+                                "极速离线听音（SenseVoice · 163MB，必选，中/粤/英多语转写）",
+                                "Fast On-Device Speech (SenseVoice · 163MB, English + Multilingual ASR)",
+                                "極速離線聽音（SenseVoice · 163MB，必選，中/粵/英多語轉寫）"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    if (canDownload08b) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onToggle08bPolish(!include08bPolish) },
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = include08bPolish,
+                                    onCheckedChange = onToggle08bPolish
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = tr(
+                                        "端侧去口癖净写（Qwen 0.8B · 520MB，免费，自动删口头禅与改口纠错）",
+                                        "On-Device AI Polish (Qwen 0.8B · 520MB, Free, removes fillers & merges self-corrections)",
+                                        "本機去口頭禪潤飾（Qwen 0.8B · 520MB，免費，自動刪口頭禪與改口糾錯）"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+                            if (ramTier == RamTier.LOW_6GB) {
+                                Text(
+                                    text = tr(
+                                        "小内存机型建议仅装听音，后续也可在模型库按需下载",
+                                        "For <=6GB RAM devices, starting with speech-only is recommended (you can add models later).",
+                                        "小記憶體機型建議僅裝聽音，後續也可在模型庫按需下載"
+                                    ),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TypeFreeAmber,
+                                    modifier = Modifier.padding(start = 12.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = onActivateOffline,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = ContinuousRoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TypeFreeEmerald,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text(
+                            text = tr("后台下载并继续 →", "Download in Background & Continue →", "背景下載並繼續 →"),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        )
+
+        // Route Card 2: Cloud API (BYOK)
+        val cloudExpanded = selectedRoute == OnboardingVoiceRoute.CLOUD_API
+        MochiSelectCard(
+            selected = cloudExpanded,
+            onClick = { onSelectRoute(OnboardingVoiceRoute.CLOUD_API) },
+            headerContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = tr("服务商云端 API", "Bring Your Own Key (BYOK)", "服務商雲端 API"),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                        }
+                        Text(
+                            text = if (cloudExpanded) tr("收起 ▴", "Hide ▴", "收起 ▴") else tr("展开 ▸", "Select ▸", "展開 ▸"),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    ProsConsLine(
+                        tag = tr("优势", "Pros", "優勢"),
+                        tagColor = TypeFreeEmerald,
+                        text = tr(
+                            "约 0.5 秒流式极速出稿，完整支持帮我写、选中改写、弧形快译与 问 AI 知识卡片",
+                            "~0.5s streaming polish via Gemini / OpenAI-compatible / DeepSeek, unlocking Help Write, Voice Edit, Arc Translate & Ask AI.",
+                            "約 0.5 秒串流極速出稿，完整支援幫我寫、選取改寫、弧形快譯與 問 AI 知識卡片"
+                        )
+                    )
+                    ProsConsLine(
+                        tag = tr("局限", "Note", "注意"),
+                        tagColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = tr(
+                            "需填入对应平台 API Key（仅加密存于本机）；双槽位混搭与自定义网关可在正式设置中配置",
+                            "Uses your own provider API key stored encrypted on-device; custom gateways can be configured later in Settings.",
+                            "需填入對應平台 API Key（僅加密存於本機）；進階混搭與自訂閘道可在正式設定中調整"
+                        )
+                    )
+                }
+            },
+            expandedContent = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        cloudSpecs.forEach { spec ->
+                            val selected = spec.id == selectedCloudProviderId
+                            FilterChip(
+                                selected = selected,
+                                onClick = { onSelectCloudProvider(spec.id) },
+                                label = {
+                                    Text(
+                                        text = spec.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                )
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = apiKeyInput,
+                            onValueChange = onApiKeyChange,
+                            singleLine = true,
+                            label = { Text(tr("粘贴 API Key", "Paste API Key", "貼上 API Key")) },
+                            visualTransformation = if (showApiKeyPlain) {
+                                VisualTransformation.None
+                            } else {
+                                PasswordVisualTransformation()
+                            },
+                            trailingIcon = {
+                                TextButton(onClick = onToggleShowKey) {
+                                    Text(
+                                        text = if (showApiKeyPlain) tr("隐藏", "Hide", "隱藏") else tr("显示", "Show", "顯示"),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        OutlinedButton(
+                            onClick = onPasteKey,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 14.dp)
+                        ) {
+                            Text(tr("粘贴", "Paste", "貼上"), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onOpenKeyGuide,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                        ) {
+                            Text(
+                                text = tr("如何获取免费/低价 Key？", "How to get a free Gemini / API Key?", "如何取得免費/低價 Key？"),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    if (!verifyError.isNullOrBlank()) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = TypeFreeRose.copy(alpha = 0.10f),
+                            border = BorderStroke(1.dp, TypeFreeRose.copy(alpha = 0.45f))
+                        ) {
+                            Text(
+                                text = verifyError,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TypeFreeRose,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onVerifyAndActivateCloud,
+                        enabled = !isVerifyingKey,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp),
+                        shape = ContinuousRoundedCornerShape(14.dp)
+                    ) {
+                        if (isVerifyingKey) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(tr("正在校验接口连通性…", "Verifying API connection…", "正在校驗介面連通性…"), fontWeight = FontWeight.Bold)
+                        } else {
+                            Text(tr("保存并测试连通性", "Save & Test Connection", "儲存並測試連通性"), fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        )
+
+        // Prominent keyboard-only skip entry at bottom
+        OutlinedButton(
+            onClick = onSkipTypingOnly,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = ContinuousRoundedCornerShape(14.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f))
+        ) {
+            Text(
+                text = tr(
+                    "只用键盘打字，暂不开启语音 →",
+                    "Keyboard Only — Skip Voice for Now →",
+                    "只用鍵盤打字，暫不開啟語音 →"
+                ),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        // Floating Voice Bubble tip for Gboard / third-party keyboard users
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = ContinuousRoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f),
+            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        ) {
+            Text(
+                text = tr(
+                    "想继续用原来的键盘？在首页开启悬浮球，也能直接语音输入。",
+                    "Keep your keyboard and enable the floating voice bubble from Home for dictation.",
+                    "想繼續用原來的鍵盤？在首頁開啟懸浮球，也能直接語音輸入。"
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(14.dp)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+}
+
+@Composable
+private fun ProsConsLine(
+    tag: String,
+    tagColor: Color,
+    text: String
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Top,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Surface(
+            shape = RoundedCornerShape(5.dp),
+            color = tagColor.copy(alpha = 0.12f)
+        ) {
+            Text(
+                text = tag,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = tagColor,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 18.sp,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun OnboardingStep4LiveTrial(
+    step3Result: OnboardingStep3Result,
+    readiness: ReadinessState,
+    registrySnapshot: com.typefree.core.offline.LocalModelRegistrySnapshot,
+    trialText: String,
+    onTrialTextChange: (String) -> Unit,
+    onPromoteToVoiceTabWhenReady: () -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+
+    val asrRecord = registrySnapshot.records[OfflineModelCatalog.ID_ASR_SENSEVOICE_SMALL]
+    val slmRecord = registrySnapshot.records[OfflineModelCatalog.ID_SLM_CORE_0_8B]
+    val activeDownloadRecord = listOfNotNull(asrRecord, slmRecord).firstOrNull {
+        it.status == LocalModelInstallStatus.DOWNLOADING || it.status == LocalModelInstallStatus.VERIFYING
+    }
+    val isReadyNow = readiness !is ReadinessState.NotReady
+
+    LaunchedEffect(isReadyNow, step3Result) {
+        if (isReadyNow && step3Result == OnboardingStep3Result.OFFLINE_DOWNLOADING) {
+            onPromoteToVoiceTabWhenReady()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        delay(300L)
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    val headline = when {
+        isReadyNow && step3Result != OnboardingStep3Result.SKIPPED_TYPING_ONLY ->
+            tr("准备就绪，试着说第一句话", "All Set — Try Speaking Your First Sentence", "準備就緒，試著說第一句話")
+        activeDownloadRecord != null || step3Result == OnboardingStep3Result.OFFLINE_DOWNLOADING ->
+            tr("键盘已就绪，先试试打字手感", "Keyboard Ready — Try Typing While AI Downloads", "鍵盤已就緒，先試試打字手感")
+        else ->
+            tr("键盘已就绪，试试打字手感", "Keyboard Ready — Try Typing Below", "鍵盤已就緒，試試打字手感")
+    }
+
+    val promptTip = when {
+        isReadyNow && step3Result != OnboardingStep3Result.SKIPPED_TYPING_ONLY ->
+            tr(
+                "按住麦克风试着说：「明天下午两点，哦不对改成三点半，跟王总对一下方案」",
+                "Hold the mic and try saying: \"Let's meet tomorrow at 2pm — actually make that 3:30pm to review the launch plan.\"",
+                "按住麥克風試著說：「明天下午兩點，喔不對改成三點半，跟王總對一下方案」"
+            )
+        else ->
+            tr(
+                "⌨️ 在下方试打几句；空行敲 / 可呼出日期、问 AI 与常用语快捷菜单，长按空格切换中/英",
+                "⌨️ Try typing below — press / on an empty line for date, Ask AI & quick phrases, or hold Space to switch language.",
+                "⌨️ 在下方試打幾句；空行敲 / 可呼出日期、問 AI 與常用語快捷選單，長按空白鍵切換中/英"
+            )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (activeDownloadRecord != null) {
+            val fraction = if (activeDownloadRecord.totalBytes > 0L) {
+                (activeDownloadRecord.downloadedBytes.toFloat() / activeDownloadRecord.totalBytes.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val pct = (fraction * 100f).toInt().coerceIn(0, 100)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = ContinuousRoundedCornerShape(14.dp),
+                color = TypeFreeEmerald.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, TypeFreeEmerald.copy(alpha = 0.40f))
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = tr(
+                            "离线模型后台下载中 ($pct%)，完成后自动激活语音",
+                            "Downloading offline AI in background ($pct%) — voice activates automatically when ready",
+                            "離線模型背景下載中 ($pct%)，完成後自動啟用語音"
+                        ),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = TypeFreeEmerald
+                    )
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape),
+                        color = TypeFreeEmerald,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = headline,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.ExtraBold
+        )
+
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = ContinuousRoundedCornerShape(14.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        ) {
+            Text(
+                text = promptTip,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                lineHeight = 19.sp,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+
+        OutlinedTextField(
+            value = trialText,
+            onValueChange = onTrialTextChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusRequester(focusRequester),
+            minLines = 4,
+            maxLines = 7,
+            shape = ContinuousRoundedCornerShape(16.dp),
+            placeholder = {
+                Text(
+                    text = tr("在这里试打或语音输入…", "Try typing or speaking here…", "在這裡試打或語音輸入…"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                )
+            }
+        )
+    }
+}
+
+@Composable
+private fun ApiKeyQuickGuideDialog(
+    preferDomestic: Boolean,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val appLang = LocalAppLanguage.current
+    val items = if (preferDomestic) {
+        listOf(
+            Triple("DeepSeek 开放平台", "注册实名后创建 sk- 密钥，单 Key 同时支持语音润色、帮我写与问 AI", "https://platform.deepseek.com/api_keys"),
+            Triple("阿里云百炼", "新用户赠送免费体验额度，支持实时流式识别与千问润色", "https://bailian.console.aliyun.com/"),
+            Triple("硅基流动 SiliconFlow", "SenseVoiceSmall 语音识别免费调用，注册即送体验金", "https://cloud.siliconflow.cn/")
+        )
+    } else {
+        listOf(
+            Triple(
+                "Google AI Studio (Gemini)",
+                AppStrings.pick(
+                    appLang,
+                    "免费创建 AIza 密钥，0.5s 原生流式语音去口癖直出",
+                    "Create a free AIza key in seconds — ~0.5s native Gemini Live voice dictation & AI polish",
+                    "免費建立 AIza 金鑰，0.5s 原生串流語音直出"
+                ),
+                "https://aistudio.google.com/apikey"
+            ),
+            Triple(
+                "OpenAI / Groq / DeepSeek",
+                AppStrings.pick(
+                    appLang,
+                    "支持任意 OpenAI 兼容密钥，单 Key 驱动语音润色与问 AI",
+                    "Bring any OpenAI, Groq Whisper, or DeepSeek API key for ultra-low-latency voice & Ask AI",
+                    "支援任意 OpenAI 相容金鑰，單 Key 驅動語音潤飾與問 AI"
+                ),
+                "https://platform.openai.com/api-keys"
+            )
+        )
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(tr("3 步快速获取 API Key", "Get an API Key in 3 Steps", "3 步快速取得 API Key")) },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = tr(
+                        "1. 点击下方任一平台打开官方控制台注册登录\n2. 在「API Keys」页面新建并复制密钥\n3. 回到本页点击「粘贴」即可直连使用（密钥仅存本机）",
+                        "1. Tap a provider below to open its official console\n2. Create and copy a new API key\n3. Return here and tap Paste (stored encrypted on your device only)",
+                        "1. 點擊下方任一平台打開官方控制台\n2. 在「API Keys」頁面新建並複製金鑰\n3. 回到本頁點擊「貼上」即可直連使用（金鑰僅存本機）"
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    lineHeight = 18.sp
+                )
+                items.forEach { (title, desc, url) ->
+                    Surface(
+                        onClick = { openExternalBrowserUrl(context, url) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.50f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Text(
+                                text = "$title ›",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = desc,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text(tr("知道了", "Got It", "知道了")) }
+        }
+    )
+}
+
+internal fun isSystemImeEnabled(context: Context): Boolean {
+    return try {
+        val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.enabledInputMethodList?.any { it.packageName == context.packageName } == true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+internal fun isSystemImeSelected(context: Context): Boolean {
+    return try {
+        val defaultIme = Settings.Secure.getString(
+            context.contentResolver,
+            Settings.Secure.DEFAULT_INPUT_METHOD
+        )
+        defaultIme?.startsWith(context.packageName) == true
+    } catch (_: Exception) {
+        false
+    }
+}
+
+private fun hasMicRecordPermission(context: Context): Boolean {
+    return ContextCompat.checkSelfPermission(
+        context,
+        Manifest.permission.RECORD_AUDIO
+    ) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun openImeSettings(context: Context) {
+    runCatching {
+        val intent = Intent(Settings.ACTION_INPUT_METHOD_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+}
+
+internal fun configureHiddenImePickerEditText(editText: EditText) {
+    editText.background = null
+    editText.setPadding(0, 0, 0, 0)
+    editText.minWidth = 0
+    editText.minHeight = 0
+    editText.minimumWidth = 0
+    editText.minimumHeight = 0
+    editText.alpha = 0f
+    editText.isCursorVisible = false
+    editText.isLongClickable = false
+    editText.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+    editText.showSoftInputOnFocus = false
+    editText.isFocusable = true
+    editText.isFocusableInTouchMode = true
+}
+
+private fun EditText.asImePickerFocusAnchor(): ImePickerFocusCoordinator.FocusAnchor {
+    val editText = this
+    return object : ImePickerFocusCoordinator.FocusAnchor {
+        override val isAttached: Boolean
+            get() = editText.isAttachedToWindow
+
+        override fun requestFocus(): Boolean {
+            return editText.requestFocus()
+        }
+
+        override fun postDelayed(delayMs: Long, action: () -> Unit): Boolean {
+            return editText.postDelayed(action, delayMs)
+        }
+    }
+}
