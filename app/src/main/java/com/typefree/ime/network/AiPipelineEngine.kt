@@ -1720,6 +1720,43 @@ class AiPipelineEngine(
         }
     }
 
+    /** Separate from prose transforms: no editor, personal slots, styles or parallel polish.
+     * A disabled/unavailable model returns null; malformed output is not a prose fallback. */
+    internal suspend fun planContinuousSpeech(
+        settings: AppSettings,
+        query: com.typefree.ime.ime.VoiceIntentQuery
+    ): String? = withContext(Dispatchers.IO) {
+        // ASR has already finished. SPEAK_TO_EDIT would incorrectly require a second ASR route.
+        val plan = resolveRoutePlanEnsuringLocalService(AiTask.TEXT_TRANSFORM, settings)
+        val system = com.typefree.ime.ime.VoiceSemantics.SYSTEM
+        val user = query.json()
+        val route = plan.text
+        if (route is TextRoute.Local) {
+            return@withContext executeLocalSlmPrompt(
+                modelId = route.modelId, taskName = AiTask.TEXT_TRANSFORM.name,
+                prompt = LocalPromptPair(system, user, maxTokens = 1024),
+                temperature = 0f, priority = PRIORITY_EDIT_WRITE, incognito = true
+            ).getOrThrow().text
+        }
+        if (!plan.egressAllowed || route is TextRoute.Blocked || route is TextRoute.RawPassthrough) return@withContext null
+        if (route is TextRoute.CloudMultimodalTextFallback || settings.pipelineMode == PipelineMode.MULTIMODAL_DIRECT) {
+            return@withContext executeCloudMultimodalTextFallback(settings, system, user, callTimeoutMs = 15_000L).text
+        }
+        if (!settings.llmConfig.enabled) return@withContext null
+        val config = resolveEffectiveLlmConfig(settings)
+        if (config.apiKey.isBlank() && !isLocalEndpoint(config.baseUrl)) return@withContext null
+        executeLlmChatWithDiagnostics(config.copy(temperature = 0f), system, user, callTimeoutMs = 15_000L).text
+    }
+
+    internal suspend fun draftContinuousSpeech(settings: AppSettings, instructions: String): String =
+        runTextTransform(
+            settings = settings.copy(dictionary = emptyList()),
+            activeStyle = ToneStyle(name = "自然", emoji = "", summary = "", promptInstruction = "保持用户语气"),
+            rawOrSelectedText = instructions,
+            explicitInstruction = PromptBuilder.CONTINUOUS_DRAFT,
+            includePersonalSlots = false
+        ).getOrThrow().finalOutput
+
     private fun resolveCloudSttDisplayBadge(sttCfg: SttConfig): String {
         return when (sttCfg.protocol) {
             SttProtocol.OPENAI_HTTP -> if (
@@ -2268,15 +2305,13 @@ class AiPipelineEngine(
         rawOrSelectedText: String,
         explicitInstruction: String? = null,
         targetAppName: String = "",
-        targetPackage: String = ""
+        targetPackage: String = "",
+        includePersonalSlots: Boolean = true
     ): Result<PipelineExecutionResult> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
         try {
-            val task = if (!explicitInstruction.isNullOrBlank()) {
-                AiTask.SPEAK_TO_EDIT
-            } else {
-                AiTask.TEXT_TRANSFORM
-            }
+            // Text is already available. Instructions choose a prompt, not an ASR dependency.
+            val task = AiTask.TEXT_TRANSFORM
             val plan = resolveRoutePlanEnsuringLocalService(task = task, settings = settings)
             val planText = plan.text
             if (planText is TextRoute.Blocked &&
@@ -2289,14 +2324,15 @@ class AiPipelineEngine(
 
             if (planText is TextRoute.Local) {
                 val topDict = extractTopDictionaryTerms(settings)
-                val prompt = when (task) {
-                    AiTask.SPEAK_TO_EDIT -> LocalPromptTemplates.buildSpeakToEditPrompt(
+                val prompt = if (!explicitInstruction.isNullOrBlank()) {
+                    LocalPromptTemplates.buildSpeakToEditPrompt(
                         selectedText = rawOrSelectedText,
                         voiceInstruction = explicitInstruction.orEmpty(),
                         dictionaryTerms = topDict,
                         toneHint = activeStyle.name
                     )
-                    else -> LocalPromptTemplates.buildDictatePrompt(
+                } else {
+                    LocalPromptTemplates.buildDictatePrompt(
                         rawTranscript = rawOrSelectedText,
                         dictionaryTerms = topDict,
                         toneHint = activeStyle.name
@@ -2340,7 +2376,7 @@ class AiPipelineEngine(
             }
 
             val isZh = AppStrings.isChinese(settings.appLanguage)
-            val transformSlotSession = buildTurnPersonalSlotSession(
+            val transformSlotSession = if (!includePersonalSlots) null else buildTurnPersonalSlotSession(
                 settings = settings,
                 incognito = plan.clearLocalStateAfterRun,
                 targetPackage = targetPackage,
@@ -2655,6 +2691,16 @@ class AiPipelineEngine(
         wavFile: File,
         settings: AppSettings,
         activeStyle: ToneStyle
+    ): Result<String> = transcribeAudio(wavFile, settings, activeStyle)
+
+    // No style, editor context or personal vocabulary in command-capable audio requests.
+    internal suspend fun transcribeContinuousAudio(wavFile: File, settings: AppSettings): Result<String> =
+        transcribeAudio(wavFile, settings.copy(dictionary = emptyList()), null)
+
+    private suspend fun transcribeAudio(
+        wavFile: File,
+        settings: AppSettings,
+        activeStyle: ToneStyle?
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             if (!wavFile.exists() || wavFile.length() <= 44L) {
@@ -2702,7 +2748,7 @@ class AiPipelineEngine(
                     if (mmCfg.apiKey.isBlank() && !isLocalEndpoint(mmCfg.baseUrl)) {
                         return@withContext Result.failure(IllegalStateException("请先在「API 配置」中填写多模态模型 API Key"))
                     }
-                    val prompt = PromptBuilder.buildMultimodalDirectPrompt(
+                    val prompt = if (activeStyle == null) PromptBuilder.CONTINUOUS_TRANSCRIPTION else PromptBuilder.buildMultimodalDirectPrompt(
                         intentMode = VoiceIntentMode.DICTATE,
                         selectedText = "",
                         translateTargetLanguage = "",

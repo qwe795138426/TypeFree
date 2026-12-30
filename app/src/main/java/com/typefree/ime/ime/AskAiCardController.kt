@@ -34,9 +34,9 @@ internal class AskAiCardController(
         val selectedText = if (isPassword) {
             ""
         } else {
-            host.readSelectedTextSafely().trim()
-                .ifBlank { stateSnap.effectiveSelectedText.trim() }
-                .ifBlank { stateSnap.rawSelectedText.trim() }
+            host.readSelectedTextSafely()
+                .ifBlank { stateSnap.effectiveSelectedText }
+                .ifBlank { stateSnap.rawSelectedText }
         }
         val fromSelection = selectedText.isNotBlank()
         val queryText = if (fromSelection) {
@@ -44,7 +44,7 @@ internal class AskAiCardController(
         } else if (isPassword) {
             ""
         } else {
-            host.readFullEditorTextSafely().trim().ifBlank { stateSnap.currentEditorText.trim() }
+            host.readFullEditorTextSafely().ifEmpty { stateSnap.currentEditorText }
         }
         if (queryText.isBlank()) return
 

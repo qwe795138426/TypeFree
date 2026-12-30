@@ -42,22 +42,23 @@ internal class EditorReplacements(
         val ok = host.currentInputConnection().tryBatch {
             if (selectionOnly) {
                 original = getSelectedText(0)?.toString() ?: return@tryBatch false
-                if (original.isBlank() || original.trim() != expected.trim()) return@tryBatch false
+                if (original.isBlank() || original != expected) return@tryBatch false
             } else {
-                val extracted = getExtractedText(ExtractedTextRequest(), 0)
-                if (extracted?.text != null) {
-                    if (extracted.startOffset != 0) return@tryBatch false
-                    original = extracted.text.toString()
-                } else {
-                    // Legacy editors without extracted text: fail closed on truncated reads.
-                    val before = getTextBeforeCursor(4001, 0) ?: return@tryBatch false
-                    val after = getTextAfterCursor(4001, 0) ?: return@tryBatch false
-                    if (before.length >= 4001 || after.length >= 4001) return@tryBatch false
-                    original = before.toString() + getSelectedText(0)?.toString().orEmpty() + after
+                val snapshot = getExtractedText(ExtractedTextRequest(), 0) ?: return@tryBatch false
+                original = snapshot.text?.toString() ?: return@tryBatch false
+                if (snapshot.startOffset != 0 || snapshot.partialStartOffset != -1 ||
+                    original != expected || this !== host.currentInputConnection()) return@tryBatch false
+                if (!setSelection(0, original.length)) return@tryBatch false
+                val verified = runCatching {
+                    getSelectedText(0)?.toString().orEmpty() == original &&
+                        getTextBeforeCursor(1, 0)?.length == 0 && getTextAfterCursor(1, 0)?.length == 0
+                }.getOrDefault(false)
+                if (!verified || this !== host.currentInputConnection()) {
+                    if (this === host.currentInputConnection()) setSelection(snapshot.selectionStart, snapshot.selectionEnd)
+                    return@tryBatch false
                 }
-                if (original.trim() != expected.trim() || !setSelection(0, original.length)) return@tryBatch false
             }
-            commitText(output, 1)
+            this === host.currentInputConnection() && commitText(output, 1)
         }
         if (!ok) return rejected()
         host.clearAutoLearnBaseline()

@@ -15,12 +15,15 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import com.typefree.ime.data.HistoryRetention
 import com.typefree.ime.diagnostics.ImeDiagnosticLogger
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -54,30 +58,36 @@ data class RecordedAudioResult(
 
 class WavAudioRecorder private constructor(
     private val context: Context?,
-    private val outputFileOverride: File?
+    private val outputFileOverride: File?,
+    private val streamOnly: Boolean = false,
+    private val cleanupDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     constructor(context: Context) : this(context, null)
 
-    private var recordingJob: Job? = null
-    private var audioRecord: AudioRecord? = null
+    // A generation remains busy through join, release and WAV publication. Never look up
+    // the next generation's worker or file from a delayed stop/cancel continuation.
+    private class Capture(
+        val record: AudioRecord?, val pending: File?, val disk: RandomAccessFile?,
+        val whisper: Boolean, val focusLost: ((Int) -> Unit)?
+    ) {
+        val active = AtomicBoolean(true)
+        val focusLossHandled = AtomicBoolean(false)
+        var worker: Job? = null
+    }
+
+    @Volatile private var capture: Capture? = null
+    internal val ownsCapture: Boolean get() = capture?.active?.get() == true
+    internal val busy: Boolean get() = capture != null
     @Volatile private var activeAudioFocusRequest: AudioFocusRequest? = null
-    private val recordingActive = AtomicBoolean(false)
-    private val focusLossHandled = AtomicBoolean(false)
 
     @Volatile
     var onAudioFocusLost: ((Int) -> Unit)? = null
-
-    @Volatile
-    private var sessionAudioFocusLostCallback: ((Int) -> Unit)? = null
 
     @Volatile
     private var startTimeMs: Long = 0L
 
     @Volatile
     private var ignoreAudioUntilMs: Long = 0L
-
-    @Volatile
-    private var activeWhisperMode: Boolean = false
 
     private val _amplitudes = MutableStateFlow(List(BAR_COUNT) { 0.08f })
     val amplitudes: StateFlow<List<Float>> = _amplitudes.asStateFlow()
@@ -137,14 +147,32 @@ class WavAudioRecorder private constructor(
         return outputFileOverride ?: getLastRecordingFile(requireNotNull(context))
     }
 
+    private fun openCapture(record: AudioRecord?, whisper: Boolean, focusLost: ((Int) -> Unit)?): Capture {
+        if (streamOnly) return Capture(record, null, null, whisper, focusLost)
+        val destination = resolveOutputFile()
+        destination.parentFile?.mkdirs()
+        val pending = File.createTempFile("tf-capture-", ".part", destination.absoluteFile.parentFile)
+        var disk: RandomAccessFile? = null
+        try {
+            disk = RandomAccessFile(pending, "rw")
+            disk.write(buildWavHeader(0))
+            return Capture(record, pending, disk, whisper, focusLost)
+        } catch (e: Exception) {
+            runCatching { disk?.close() }
+            pending.delete()
+            throw e
+        }
+    }
+
     fun hasDetectedSpeech(): Boolean {
         return isLikelyHumanSpeech(speechFrameCount, maxStrongStreak)
     }
 
-    internal fun handleAudioFocusChange(focusChange: Int): Boolean {
-        if (!shouldStopRecordingForAudioFocusChange(focusChange)) return false
-        if (!recordingActive.get()) return false
-        if (!focusLossHandled.compareAndSet(false, true)) return false
+    internal fun handleAudioFocusChange(focusChange: Int): Boolean = handleAudioFocusChange(capture, focusChange)
+
+    private fun handleAudioFocusChange(owner: Capture?, focusChange: Int): Boolean {
+        if (owner == null || !shouldStopRecordingForAudioFocusChange(focusChange)) return false
+        if (!owner.active.get() || !owner.focusLossHandled.compareAndSet(false, true)) return false
 
         val capturedPcmBytes = synchronized(sessionLock) { totalPcmBytesWritten }
         ImeDiagnosticLogger.record(
@@ -154,13 +182,13 @@ class WavAudioRecorder private constructor(
         )
         // Stop AudioRecord and cancel read loop immediately without discarding buffered WAV data.
         runCatching {
-            val record = audioRecord
+            val record = owner.record
             if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
                 record.stop()
             }
         }
-        recordingJob?.cancel()
-        val callback = sessionAudioFocusLostCallback ?: onAudioFocusLost
+        owner.worker?.cancel()
+        val callback = owner.focusLost ?: onAudioFocusLost
         runCatching { callback?.invoke(focusChange) }
         return true
     }
@@ -173,6 +201,7 @@ class WavAudioRecorder private constructor(
             ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         }.getOrNull() ?: return
 
+        val owner = capture
         val wasMusicActive = runCatching { am.isMusicActive }.getOrDefault(false)
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
@@ -185,7 +214,7 @@ class WavAudioRecorder private constructor(
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener { focusChange ->
                 // Android can deliver a callback queued for a previous recording.
-                if (activeAudioFocusRequest === req) handleAudioFocusChange(focusChange)
+                if (activeAudioFocusRequest === req) handleAudioFocusChange(owner, focusChange)
             }
             .build()
 
@@ -217,6 +246,7 @@ class WavAudioRecorder private constructor(
      */
     fun clearSilencePrefix(skipHapticMs: Long = 120L) {
         synchronized(sessionLock) {
+            if (!ownsCapture) return
             try {
                 activeDiskFile?.let { raf ->
                     raf.setLength(WAV_HEADER_BYTES.toLong())
@@ -241,6 +271,7 @@ class WavAudioRecorder private constructor(
     }
 
     @SuppressLint("MissingPermission")
+    @Synchronized
     fun startRecording(
         scope: CoroutineScope,
         onStreamChunk: ((ByteArray) -> Unit)? = null,
@@ -252,9 +283,7 @@ class WavAudioRecorder private constructor(
         if (!hasRecordPermission()) {
             return Result.failure(SecurityException("尚未授予麦克风录音权限"))
         }
-        if (recordingJob?.isActive == true) {
-            return Result.success(Unit)
-        }
+        if (busy) return Result.failure(IllegalStateException("上一段录音尚未结束"))
 
         val minBufSize = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
@@ -291,30 +320,19 @@ class WavAudioRecorder private constructor(
             return Result.failure(IllegalStateException("麦克风当前被其他应用占用或初始化失败"))
         }
 
-        val outFile = resolveOutputFile()
-        val raf = try {
-            outFile.parentFile?.mkdirs()
-            RandomAccessFile(outFile, "rw").apply {
-                setLength(0L)
-                write(buildWavHeader(0, SAMPLE_RATE, 1, 16))
-            }
+        val owner = try {
+            openCapture(record, whisperMode, onAudioFocusLost)
         } catch (e: Exception) {
             record.release()
             return Result.failure(e)
         }
-
         synchronized(sessionLock) {
-            activeDiskFile = raf
+            activeDiskFile = owner.disk
             totalPcmBytesWritten = 0
             resetRequested = false
         }
-
-        audioRecord = record
-        activeWhisperMode = whisperMode
+        capture = owner
         prefixClearedCallback = onSilencePrefixCleared
-        sessionAudioFocusLostCallback = onAudioFocusLost
-        focusLossHandled.set(false)
-        recordingActive.set(true)
         speechFrameCount = 0
         currentStrongStreak = 0
         maxStrongStreak = 0
@@ -331,20 +349,14 @@ class WavAudioRecorder private constructor(
         _elapsedMs.value = 0L
         _amplitudes.value = List(BAR_COUNT) { 0.08f }
 
-        requestTransientAudioFocusIfNeeded(pauseMediaPlayback)
-
         try {
+            requestTransientAudioFocusIfNeeded(pauseMediaPlayback)
             record.startRecording()
         } catch (e: Exception) {
-            recordingActive.set(false)
-            sessionAudioFocusLostCallback = null
+            owner.active.set(false)
             abandonTransientAudioFocus()
-            synchronized(sessionLock) {
-                runCatching { activeDiskFile?.close() }
-                activeDiskFile = null
-            }
             record.release()
-            audioRecord = null
+            discardCapture(owner)
             ImeDiagnosticLogger.record(
                 "AUDIO_SUMMARY",
                 "start_err",
@@ -357,7 +369,7 @@ class WavAudioRecorder private constructor(
         val strongRmsFloor = if (whisperMode) WHISPER_STRONG_SPEECH_RMS_THRESHOLD else STRONG_SPEECH_RMS_THRESHOLD
         val waveformDivisor = if (whisperMode) 950.0 else 2400.0
 
-        recordingJob = scope.launch(Dispatchers.IO) {
+        owner.worker = scope.launch(Dispatchers.IO) {
             val shortBuf = ShortArray(CHUNK_SAMPLES)
             val byteBuf = ByteBuffer.allocate(CHUNK_SAMPLES * 2).order(ByteOrder.LITTLE_ENDIAN)
             val streamAccumulator = ByteArrayOutputStream(STREAM_CHUNK_BYTES * 2)
@@ -404,7 +416,7 @@ class WavAudioRecorder private constructor(
                                 streamAccumulator.reset()
                                 resetRequested = false
                             }
-                            activeDiskFile?.write(byteBuf.array(), 0, bytesRead)
+                            owner.disk?.write(byteBuf.array(), 0, bytesRead)
                             totalPcmBytesWritten += bytesRead
 
                             if (onStreamChunk != null) {
@@ -488,6 +500,7 @@ class WavAudioRecorder private constructor(
         return Result.success(Unit)
     }
 
+    @Synchronized
     internal fun startSimulatedRecordingForTesting(
         scope: CoroutineScope,
         readFrame: (ShortArray) -> Int,
@@ -496,27 +509,19 @@ class WavAudioRecorder private constructor(
         initialStartTimeMs: Long = System.currentTimeMillis() - 350L,
         onAudioFocusLost: ((Int) -> Unit)? = null
     ): Result<Unit> {
-        val outFile = resolveOutputFile()
-        val raf = try {
-            outFile.parentFile?.mkdirs()
-            RandomAccessFile(outFile, "rw").apply {
-                setLength(0L)
-                write(buildWavHeader(0, SAMPLE_RATE, 1, 16))
-            }
+        if (busy) return Result.failure(IllegalStateException("上一段录音尚未结束"))
+        val owner = try {
+            openCapture(null, whisperMode, onAudioFocusLost)
         } catch (e: Exception) {
             return Result.failure(e)
         }
         synchronized(sessionLock) {
-            activeDiskFile = raf
+            activeDiskFile = owner.disk
             totalPcmBytesWritten = 0
             resetRequested = false
         }
-        audioRecord = null
-        activeWhisperMode = whisperMode
+        capture = owner
         prefixClearedCallback = null
-        sessionAudioFocusLostCallback = onAudioFocusLost
-        focusLossHandled.set(false)
-        recordingActive.set(true)
         speechFrameCount = 0
         currentStrongStreak = 0
         maxStrongStreak = 0
@@ -533,7 +538,7 @@ class WavAudioRecorder private constructor(
 
         val speechRmsFloor = if (whisperMode) WHISPER_SPEECH_RMS_THRESHOLD else SPEECH_RMS_THRESHOLD
         val strongRmsFloor = if (whisperMode) WHISPER_STRONG_SPEECH_RMS_THRESHOLD else STRONG_SPEECH_RMS_THRESHOLD
-        recordingJob = scope.launch(Dispatchers.IO) {
+        owner.worker = scope.launch(Dispatchers.IO) {
             val shortBuf = ShortArray(CHUNK_SAMPLES)
             val byteBuf = ByteBuffer.allocate(CHUNK_SAMPLES * 2).order(ByteOrder.LITTLE_ENDIAN)
             val streamAccumulator = ByteArrayOutputStream(STREAM_CHUNK_BYTES * 2)
@@ -566,7 +571,7 @@ class WavAudioRecorder private constructor(
                     val bytesRead = readCount * 2
                     var emitChunks: List<ByteArray>? = null
                     synchronized(sessionLock) {
-                        activeDiskFile?.write(byteBuf.array(), 0, bytesRead)
+                        owner.disk?.write(byteBuf.array(), 0, bytesRead)
                         totalPcmBytesWritten += bytesRead
                         if (onStreamChunk != null) {
                             streamAccumulator.write(byteBuf.array(), 0, bytesRead)
@@ -618,62 +623,60 @@ class WavAudioRecorder private constructor(
         return Result.success(Unit)
     }
 
-    suspend fun stopRecording(): Result<RecordedAudioResult> = withContext(Dispatchers.IO) {
-        recordingActive.set(false)
-        val job = recordingJob
-        recordingJob = null
+    @Synchronized
+    private fun claim(owner: Capture): Boolean {
+        if (capture !== owner || !owner.active.compareAndSet(true, false)) return false
+        synchronized(sessionLock) { activeDiskFile = null }
         prefixClearedCallback = null
-        sessionAudioFocusLostCallback = null
-        val sessionWhisper = activeWhisperMode
-        activeWhisperMode = false
-        try {
-            job?.cancelAndJoin()
-        } catch (_: Exception) {
-        }
+        return true
+    }
 
-        val record = audioRecord
-        audioRecord = null
-        if (record != null && routedDev == "UNKNOWN") {
-            routedDev = resolveRoutedDeviceLabel(record)
-        }
+    private suspend fun releaseReader(owner: Capture) {
+        withContext(NonCancellable) { owner.worker?.cancelAndJoin() }
+        val record = owner.record
+        if (record != null && routedDev == "UNKNOWN") routedDev = resolveRoutedDeviceLabel(record)
         try {
-            if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                record.stop()
-            }
+            if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
         } catch (_: Exception) {
         } finally {
-            try {
-                record?.release()
-            } catch (_: Exception) {
-            }
-            // Immediately release transient AudioFocus so paused background music resumes right away
+            runCatching { record?.release() }
             abandonTransientAudioFocus()
         }
-
         _amplitudes.value = List(BAR_COUNT) { 0.08f }
+    }
 
-        val duration = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
-        val outFile = resolveOutputFile()
-
-        val pcmSize: Int
+    private fun discardCapture(owner: Capture) {
+        runCatching { owner.disk?.close() }
+        owner.pending?.delete() // Never truncate or unlink the published retry file.
         synchronized(sessionLock) {
-            pcmSize = totalPcmBytesWritten
-            val raf = activeDiskFile
             activeDiskFile = null
             totalPcmBytesWritten = 0
+        }
+        prefixClearedCallback = null
+        capture = null // admit the next start only after the last access to session state
+    }
+
+    suspend fun stopRecording(): Result<RecordedAudioResult> {
+        val owner = capture ?: return Result.failure(IllegalStateException("录音已结束"))
+        return withContext(cleanupDispatcher) {
+            if (!claim(owner)) return@withContext Result.failure(IllegalStateException("录音已结束"))
             try {
-                if (raf != null) {
-                    if (pcmSize >= SAMPLE_RATE * 2 / 5 && duration >= 240L) {
-                        raf.seek(0L)
-                        raf.write(buildWavHeader(pcmSize, SAMPLE_RATE, 1, 16))
-                    }
-                    raf.close()
-                }
-            } catch (_: Exception) {
-                runCatching { raf?.close() }
+                releaseReader(owner)
+                ensureActive()
+                finishWav(owner)
+            } catch (e: IOException) {
+                Result.failure(e)
+            } finally {
+                discardCapture(owner)
             }
         }
+    }
 
+    private suspend fun finishWav(owner: Capture): Result<RecordedAudioResult> {
+        val sessionWhisper = owner.whisper
+        val duration = (System.currentTimeMillis() - startTimeMs).coerceAtLeast(0L)
+        val outFile = owner.pending ?: return Result.failure(IllegalStateException("没有录音文件"))
+        val pcmSize = totalPcmBytesWritten
         val hasSpeech = isLikelyHumanSpeech(speechFrameCount, maxStrongStreak)
         val tooShort = pcmSize < SAMPLE_RATE * 2 / 5 || duration < 240L
         val pcmKb = (pcmSize + 511) / 1024
@@ -693,31 +696,30 @@ class WavAudioRecorder private constructor(
         )
 
         if (tooShort) {
-            return@withContext Result.failure(IllegalArgumentException("录音时间太短，请说完后再点击完成"))
+            return Result.failure(IllegalArgumentException("录音时间太短，请说完后再点击完成"))
         }
 
-        // Fast path (<1ms): if mic gain is already strong or pure silence, header was patched in-place!
+        checkNotNull(owner.disk).use { raf ->
+            raf.seek(0L)
+            raf.write(buildWavHeader(pcmSize))
+        }
         // Only run software gain boost if OEM VOICE_RECOGNITION source or Whisper mode produced a quiet voice track.
         val minBoostPeak = if (sessionWhisper) MIN_WHISPER_VOICE_PEAK else MIN_VOICE_PEAK_FOR_BOOST
         if (hasSpeech && observedGlobalPeak in minBoostPeak until TARGET_PEAK_AMPLITUDE) {
-            runCatching {
-                val rawPcm = extractPcmFromWav(outFile)
-                if (rawPcm.isNotEmpty()) {
-                    val boosted = normalizePcm16Le(
-                        pcmBytes = rawPcm,
-                        sampleRate = SAMPLE_RATE,
-                        whisperMode = sessionWhisper
-                    )
-                    if (boosted !== rawPcm) {
-                        writeWavFile(outFile, boosted, SAMPLE_RATE, 1, 16)
-                    }
-                }
+            val rawPcm = extractPcmFromWav(outFile)
+            if (rawPcm.isNotEmpty()) {
+                val boosted = normalizePcm16Le(rawPcm, sampleRate = SAMPLE_RATE, whisperMode = sessionWhisper)
+                if (boosted !== rawPcm) writeWavFile(outFile, boosted, SAMPLE_RATE, 1, 16)
             }
         }
 
-        Result.success(
+        // Same-directory rename publishes a complete WAV in one step, even for shared destinations.
+        currentCoroutineContext().ensureActive()
+        val destination = resolveOutputFile()
+        if (!outFile.renameTo(destination)) return Result.failure(IOException("无法保存完整录音"))
+        return Result.success(
             RecordedAudioResult(
-                wavFile = outFile,
+                wavFile = destination,
                 durationMs = duration,
                 hasValidSpeech = hasSpeech,
                 firstFrameMs = snapFirstFrameMs,
@@ -761,38 +763,17 @@ class WavAudioRecorder private constructor(
         }
     }
 
-    suspend fun cancelRecording() = withContext(Dispatchers.IO) {
-        recordingActive.set(false)
-        val job = recordingJob
-        recordingJob = null
-        prefixClearedCallback = null
-        sessionAudioFocusLostCallback = null
-        activeWhisperMode = false
-        try {
-            job?.cancelAndJoin()
-        } catch (_: Exception) {
-        }
-        val record = audioRecord
-        audioRecord = null
-        try {
-            if (record?.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
-                record.stop()
-            }
-        } catch (_: Exception) {
-        } finally {
+    suspend fun cancelRecording() {
+        val owner = capture ?: return
+        if (!claim(owner)) return
+        withContext(NonCancellable + cleanupDispatcher) {
             try {
-                record?.release()
-            } catch (_: Exception) {
+                releaseReader(owner)
+                _elapsedMs.value = 0L
+            } finally {
+                discardCapture(owner)
             }
-            abandonTransientAudioFocus()
         }
-        synchronized(sessionLock) {
-            runCatching { activeDiskFile?.close() }
-            activeDiskFile = null
-            totalPcmBytesWritten = 0
-        }
-        _amplitudes.value = List(BAR_COUNT) { 0.08f }
-        _elapsedMs.value = 0L
     }
 
     private fun writeWavFile(
@@ -833,8 +814,16 @@ class WavAudioRecorder private constructor(
 
         internal fun forIme(context: Context, scratch: File): WavAudioRecorder = WavAudioRecorder(context, scratch)
 
-        internal fun createForTesting(outputFile: File): WavAudioRecorder =
-            WavAudioRecorder(context = null, outputFileOverride = outputFile)
+        // Continuous sessions use PCM callbacks only; never populate retry/history audio.
+        internal fun forBubble(context: Context) = WavAudioRecorder(context, File(context.cacheDir, "last_typefree_bubble.wav"))
+
+        internal fun forSetup(context: Context) = WavAudioRecorder(context, File(context.cacheDir, "last_typefree_setup.wav"))
+
+        internal fun forContinuousInput(context: Context) = WavAudioRecorder(context, null, streamOnly = true)
+
+        internal fun createForTesting(
+            outputFile: File, cleanupDispatcher: CoroutineDispatcher = Dispatchers.IO, streamOnly: Boolean = false
+        ) = WavAudioRecorder(null, outputFile, streamOnly, cleanupDispatcher)
 
         internal fun shouldStopRecordingForAudioFocusChange(focusChange: Int): Boolean {
             return focusChange == AudioManager.AUDIOFOCUS_LOSS ||

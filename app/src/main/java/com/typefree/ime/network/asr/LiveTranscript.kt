@@ -170,6 +170,7 @@ class RotatingStreamingAsrSession(
     private var combinedRevision: Long = 0L
     private var rotationCountInternal: Int = 0
     private var cancelled: Boolean = false
+    private var finishing = false
 
     private val _combinedTranscript = MutableStateFlow(LiveTranscript())
     private val _combinedPartialText = MutableStateFlow("")
@@ -223,7 +224,7 @@ class RotatingStreamingAsrSession(
         var oldToCancel: StreamingAsrSession? = null
         val snapshot: LiveTranscript
         synchronized(lock) {
-            if (cancelled) return _combinedTranscript.value
+            if (cancelled || finishing) return _combinedTranscript.value
             val delegateSnap = currentDelegate.transcript.value
             val delegatePartial = currentDelegate.partialText.value
             val effectiveFinal = delegateSnap.finalized
@@ -287,7 +288,7 @@ class RotatingStreamingAsrSession(
         val delegateToUse: StreamingAsrSession
 
         synchronized(lock) {
-            if (cancelled) return
+            if (cancelled || finishing) return
             val elapsed = (clockMs() - segmentOpenedAtMs).coerceAtLeast(0L)
             val delegateSnap = currentDelegate.transcript.value
 
@@ -345,6 +346,8 @@ class RotatingStreamingAsrSession(
     override fun resetPrefix() {
         val delegate: StreamingAsrSession
         synchronized(lock) {
+            if (cancelled) return
+            finishing = false
             ringBuffer.clear()
             accumulatedFinalizedPrefix = ""
             lastObservedDelegateFinalized = ""
@@ -352,44 +355,40 @@ class RotatingStreamingAsrSession(
             _combinedTranscript.value = LiveTranscript()
             _combinedPartialText.value = ""
             delegate = currentDelegate
+            currentDelegate = sessionFactory()
+            activeDelegateFlow.value = currentDelegate
+            segmentOpenedAtMs = clockMs()
         }
-        delegate.resetPrefix()
+        delegate.cancel()
     }
 
     override suspend fun finishAndAwaitFinal(timeoutMs: Long): Result<String> {
         val (delegate, prefixSnapshot) = synchronized(lock) {
+            if (cancelled || finishing) return Result.failure(kotlinx.coroutines.CancellationException("Session closed"))
+            finishing = true
             currentDelegate to accumulatedFinalizedPrefix
         }
         val res = delegate.finishAndAwaitFinal(timeoutMs)
-        return res.fold(
-            onSuccess = { tailText ->
-                val combined = (prefixSnapshot + tailText).trim()
-                synchronized(lock) {
-                    if (combined != _combinedTranscript.value.fullText || _combinedTranscript.value.interim.isNotEmpty()) {
-                        combinedRevision += 1L
-                        _combinedTranscript.value = LiveTranscript(
-                            finalized = combined,
-                            interim = "",
-                            revision = combinedRevision
-                        )
-                        _combinedPartialText.value = combined
-                    }
-                }
-                Result.success(combined)
-            },
-            onFailure = { err ->
-                if (prefixSnapshot.isNotBlank()) {
-                    ImeDiagnosticLogger.record(
-                        category = "ASR_ROTATE",
-                        event = "tail_err_salvaged",
-                        detail = "rot=$rotationCount prefixLen=${prefixSnapshot.length} code=${ImeDiagnosticLogger.classifyVoiceErrorCode(err)}"
-                    )
-                    Result.success(prefixSnapshot.trim())
-                } else {
-                    Result.failure(err)
-                }
+        return synchronized(lock) {
+            if (cancelled || delegate !== currentDelegate || !finishing) {
+                return Result.failure(kotlinx.coroutines.CancellationException("Stale final"))
             }
-        )
+            val error = res.exceptionOrNull()
+            if (error != null) {
+                if (prefixSnapshot.isBlank() || error is kotlinx.coroutines.CancellationException) return Result.failure(error)
+                ImeDiagnosticLogger.record(
+                    category = "ASR_ROTATE", event = "tail_err_salvaged",
+                    detail = "rot=$rotationCountInternal prefixLen=${prefixSnapshot.length} code=${ImeDiagnosticLogger.classifyVoiceErrorCode(error)}"
+                )
+            }
+            val combined = (prefixSnapshot + res.getOrNull().orEmpty()).trim()
+            if (combined != _combinedTranscript.value.fullText || _combinedTranscript.value.interim.isNotEmpty()) {
+                combinedRevision += 1L
+                _combinedTranscript.value = LiveTranscript(finalized = combined, revision = combinedRevision)
+                _combinedPartialText.value = combined
+            }
+            Result.success(combined)
+        }
     }
 
     override fun cancel() {

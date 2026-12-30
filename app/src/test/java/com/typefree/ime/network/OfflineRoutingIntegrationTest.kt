@@ -688,11 +688,48 @@ class OfflineRoutingIntegrationTest {
         assertNotNull(engine.openLiveStreamingSession(localFullSettings))
     }
 
+    @Test fun continuousDraftNeedsOnlyTextModelAndPreservesOfflineLock() = runBlocking {
+        val output = "通知：下雨改到室内。"
+        val speech = "帮我写一份通知，如果下雨就改到室内"
+        val service = FakeLocalAiService("", output)
+        val client = LocalAiServiceClient.createForTesting(serviceProvider = { service })
+        val registry = LocalModelRegistry(
+            rootDir = tempFolder.newFolder("text_only"),
+            runtimeBridge = object : LocalModelRuntimeBridge {
+                override val isServiceAlive: StateFlow<Boolean> = MutableStateFlow(true)
+                override suspend fun unloadSlot(slot: LocalModelSlot) = Unit
+                override suspend fun unloadAll() = Unit
+                override suspend fun probeModel(slot: LocalModelSlot, modelId: String, dirPath: String) = Result.success(Unit)
+            },
+            availableBytesProvider = { 20L * 1024 * 1024 * 1024 }, slmEngineAvailableProvider = { true }
+        )
+        val calls = AtomicInteger()
+        val engine = AiPipelineEngine(localAiClient = client, localModelRegistry = registry,
+            httpClient = OkHttpClient.Builder().addInterceptor { calls.incrementAndGet(); error("unexpected egress") }.build())
+        val model = OfflineModelCatalog.ID_SLM_CORE_0_8B
+        val settings = AppSettings(sttConfig = SttConfig(apiKey = ""), llmConfig = LlmConfig(apiKey = ""),
+            offlineConfig = OfflineModelConfig(mode = OfflineMode.OFFLINE_ONLY, asrSlotOn = false,
+                slmSlotOn = true, selectedSlmModelId = model))
+        assertTrue(runCatching { engine.draftContinuousSpeech(settings, speech) }.isFailure)
+        registry.installModel(model)
+        for (mode in listOf(OfflineMode.OFFLINE_ONLY, OfflineMode.HYBRID)) {
+            val config = settings.copy(offlineConfig = settings.offlineConfig.copy(mode = mode))
+            assertEquals(output, engine.draftContinuousSpeech(config, speech))
+            val request = service.generated.last()
+            assertEquals(AiTask.TEXT_TRANSFORM.name, request.taskName)
+            assertTrue(request.userPrompt.contains(speech))
+            assertTrue(request.userPrompt.contains(PromptBuilder.CONTINUOUS_DRAFT))
+        }
+        assertEquals(2, service.generated.size)
+        assertEquals(0, calls.get())
+    }
+
     private class FakeLocalAiService(
         private val asrTranscript: String,
         private val slmResponse: String
     ) : ILocalAiService.Default() {
 
+        val generated = mutableListOf<GenRequest>()
         override fun protocolVersion(): Int = 1
 
         override fun openAsrSession(
@@ -718,6 +755,7 @@ class OfflineRoutingIntegrationTest {
             req: GenRequest?,
             cb: ITokenCallback?
         ) {
+            if (req != null) generated += req
             cb?.onTokenBatch(rid, slmResponse, 8, req?.expectedGeneration ?: 0L)
             cb?.onCompleted(rid, slmResponse, req?.expectedGeneration ?: 0L, 95L, 210L, 8)
         }

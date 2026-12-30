@@ -64,7 +64,10 @@ class VoiceRecoveryTest {
         host.repository.updateSettings { it.copy(offlineConfig = it.offlineConfig.copy(mode = OfflineMode.OFFLINE_ONLY)) }
         host.recording = File.createTempFile("typefree-synthetic", ".wav")
         val rec = WavAudioRecorder.createForTesting(host.recording)
+        // The synthetic recorder skips handleMicPressDown; bind it to a real simulated editor generation.
+        host.connection = com.typefree.ime.v350.V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection()
         val voice = VoiceController(host, { rec }, {}, {})
+        voice.beginRecordingGeneration()
         val ready = CountDownLatch(1)
         var remaining = frames
         try {

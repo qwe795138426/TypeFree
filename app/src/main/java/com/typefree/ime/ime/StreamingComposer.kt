@@ -1,5 +1,7 @@
 package com.typefree.ime.ime
 
+import android.os.Build
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import com.typefree.core.offline.AsrRoute
 import com.typefree.core.offline.RoutePlan
@@ -22,6 +24,9 @@ interface ComposerEditorBridge {
     fun setComposingRegion(start: Int, end: Int): Boolean
     fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean
     fun getTextBeforeCursor(n: Int, flags: Int): CharSequence?
+    fun getTextAfterCursor(n: Int): CharSequence?
+    /** null means no selection API; a rejected selection must never fall back to deletion. */
+    fun replaceSelectedDraft(start: Int, raw: String, replacement: String): Boolean? = null
 }
 
 /**
@@ -51,6 +56,49 @@ class InputConnectionEditorBridge(
     override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
         runCatching { connectionProvider()?.deleteSurroundingText(beforeLength, afterLength) ?: false }.getOrDefault(false)
 
+    override fun getTextAfterCursor(n: Int): CharSequence? =
+        runCatching { connectionProvider()?.getTextAfterCursor(n, 0) }.getOrNull()
+
+    override fun replaceSelectedDraft(start: Int, raw: String, replacement: String): Boolean =
+        withTemporarySelection(start, start + raw.length, { it.getSelectedText(0)?.toString() == raw }) { ic ->
+            ic.commitText(replacement, 1) && ic === connectionProvider() &&
+                ic.getSelectedText(0)?.toString() != raw && ic === connectionProvider()
+        }
+
+    internal fun withTemporarySelection(
+        start: Int, end: Int, verify: (InputConnection) -> Boolean, write: (InputConnection) -> Boolean
+    ): Boolean = runCatching {
+        val ic = connectionProvider() ?: return false
+        // The provider also checks the recording generation. Recheck it after each IPC.
+        fun stillAt(from: Int, to: Int): Boolean {
+            if (ic !== connectionProvider()) return false
+            if (Build.VERSION.SDK_INT >= 31) {
+                val window = runCatching { ic.getSurroundingText(0, 0, 0) }.getOrNull()
+                if (window != null && window.offset >= 0) {
+                    return window.offset <= from && window.selectionStart == from - window.offset &&
+                        window.selectionEnd == to - window.offset && ic === connectionProvider()
+                }
+            }
+            if (ic !== connectionProvider()) return false
+            // Older editors: only use coordinates, never extract the document as a draft.
+            val pos = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = end - start + 2 }, 0)
+                ?: return false
+            return pos.startOffset in 0..from && pos.selectionStart == from - pos.startOffset &&
+                pos.selectionEnd == to - pos.startOffset && ic === connectionProvider()
+        }
+        if (!stillAt(end, end)) return false
+        var committed = false
+        try {
+            if (!ic.setSelection(start, end) || ic !== connectionProvider()) return false
+            if (!verify(ic) || !stillAt(start, end)) return false
+            committed = write(ic)
+            committed
+        } finally {
+            // A failed read or commit must not leave the next keystroke replacing the draft.
+            if (!committed && stillAt(start, end)) ic.setSelection(end, end)
+        }
+    }.getOrDefault(false)
+
     override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? =
         runCatching { connectionProvider()?.getTextBeforeCursor(n, flags) }.getOrNull()
 }
@@ -63,8 +111,11 @@ data class ComposerFinalizeOutcome(
     val wasFrozen: Boolean,
     val rawWrittenText: String,
     val finalCommittedText: String,
-    val undoSnapshot: UndoSnapshot?
+    val undoSnapshot: UndoSnapshot?,
+    val failure: DraftFailure? = null
 )
+
+enum class DraftFailure { ORIGINAL_VERIFIED, RESTORED, UNVERIFIED }
 
 /**
  * State machine that streams real-time ASR recognition directly into the host editor's
@@ -79,8 +130,7 @@ data class ComposerFinalizeOutcome(
  * 3. Tracks `anchor` and `totalWrittenLength`; if `onUpdateSelection` detects the user moved the cursor
  *    away from `anchor + totalWrittenLength`, immediately calls `finishComposingText()` and enters `Frozen`.
  * 4. On mic release in Dual-Stage mode, verifies `getTextBeforeCursor(writtenText.length, 0) == writtenText`
- *    before replacing with the LLM-polished text once via `setComposingRegion` + `commitText`
- *    (falling back to `deleteSurroundingText` + `commitText`). If verification fails, never overwrites.
+ *    before a single commit over a verified selection. Failed verification never triggers a blind retry.
  *    Saves `UndoSnapshot(replacedOriginalText = rawWrittenText, insertedTextLength = polishedText.length)`
  *    so 1-tap Undo restores the unpolished raw transcript.
  * 5. In SMART direct mode (Gemini Live SMART), transitions `Finishing -> Done` with zero post-release jump.
@@ -440,39 +490,17 @@ class StreamingComposer(
             isInBatchEdit = true
             editorBridge.beginBatchEdit()
             try {
-                if (purgeStaleInterimIfHostDroppedComposing() && targetRaw.isEmpty()) {
-                    // Nothing newer to write: re-insert the purged interim once as plain text.
-                    val tail = (pendingThrottledTranscript ?: latestObservedTranscript).interim
-                    if (tail.isNotEmpty()) {
-                        editorBridge.commitText(tail, 1)
-                        committedFinalText += tail
-                    }
-                }
+                // Keep a detached interim in place until the exact replacement can be verified.
+                hostDroppedComposing = false
                 val currentFull = committedFinalText + currentInterimText
                 // Flatten whatever is in the buffer first so later writes never rely on a composing
                 // span that the host (e.g. mobile QQ) may already have dropped.
                 editorBridge.finishComposingText()
                 if (targetRaw.isNotEmpty() && targetRaw != currentFull) {
-                    // Align the buffer to targetRaw by common prefix: delete only the diverging tail
-                    // of what we wrote, then commit the new tail once (handles interim revisions and
-                    // whitespace differences between streaming slices and the final transcript).
-                    val bufferTail = editorBridge.getTextBeforeCursor(currentFull.length, 0)?.toString()
-                    if (bufferTail == currentFull) {
-                        val commonLen = currentFull.commonPrefixWith(targetRaw).length
-                        val deleteLen = currentFull.length - commonLen
-                        if (deleteLen > 0) {
-                            editorBridge.deleteSurroundingText(deleteLen, 0)
-                        }
-                        val appendTail = targetRaw.substring(commonLen)
-                        if (appendTail.isNotEmpty()) {
-                            editorBridge.commitText(appendTail, 1)
-                        }
-                        committedFinalText = targetRaw
-                    } else {
-                        // Buffer no longer matches what we wrote: keep the editor untouched and
-                        // track what is physically there so polish verification stays truthful.
-                        committedFinalText = currentFull
-                    }
+                    val common = currentFull.commonPrefixWith(targetRaw).length
+                    val failure = replaceDraft(currentFull.substring(common), targetRaw.substring(common), currentFull.take(common))
+                    if (failure != null) return failed(currentFull.ifEmpty { targetRaw }, failure)
+                    committedFinalText = targetRaw
                     currentInterimText = ""
                 } else if (currentInterimText.isNotEmpty()) {
                     committedFinalText += currentInterimText
@@ -513,7 +541,7 @@ class StreamingComposer(
                     isInBatchEdit = true
                     editorBridge.beginBatchEdit()
                     try {
-                        editorBridge.commitText(remainder, 1)
+                        if (!editorBridge.commitText(remainder, 1)) return failed(remainder, DraftFailure.UNVERIFIED)
                     } finally {
                         editorBridge.endBatchEdit()
                         isInBatchEdit = false
@@ -544,10 +572,7 @@ class StreamingComposer(
      * - If the session was `Frozen`, never overwrites the historical `[anchor, end]` range;
      *   commits only the remaining unwritten suffix at the current cursor.
      * - Otherwise verifies `getTextBeforeCursor(writtenText.length, 0) == writtenText`.
-     * - If verified: replaces `[anchor, anchor + writtenText.length]` in one batch via
-     *   `setComposingRegion(anchor, anchor + writtenText.length)` + `commitText(polishedText, 1)`
-     *   (or `deleteSurroundingText(writtenText.length, 0)` + `commitText(polishedText, 1)` if `setComposingRegion` returns `false`),
-     *   and returns `UndoSnapshot(replacedOriginalText = writtenText, insertedTextLength = polishedText.length)`.
+     * - Replace the verified selection in one commit and verify the resulting editor echo.
      * - If verification fails: preserves the user's edited buffer without overwriting!
      */
     fun applyPolishedResult(
@@ -555,8 +580,9 @@ class StreamingComposer(
         fullRawTranscript: String = latestObservedTranscript.fullText
     ): ComposerFinalizeOutcome {
         if (state == State.Live || state == State.Frozen) {
-            onRecordingFinished(finalRawTranscript = fullRawTranscript, needsPolishing = true)
+            onRecordingFinished(finalRawTranscript = fullRawTranscript, needsPolishing = true)?.let { return it }
         }
+        if (state != State.Polishing) return ComposerFinalizeOutcome(false, false, "", "", null)
 
         if (wasFrozenDuringSession) {
             val remainder = extractRemainderAfterFreeze(
@@ -568,7 +594,7 @@ class StreamingComposer(
                 isInBatchEdit = true
                 editorBridge.beginBatchEdit()
                 try {
-                    editorBridge.commitText(remainder, 1)
+                    if (!editorBridge.commitText(remainder, 1)) return failed(remainder, DraftFailure.UNVERIFIED)
                 } finally {
                     editorBridge.endBatchEdit()
                     isInBatchEdit = false
@@ -595,7 +621,7 @@ class StreamingComposer(
                 isInBatchEdit = true
                 editorBridge.beginBatchEdit()
                 try {
-                    editorBridge.commitText(polishedText, 1)
+                    if (!editorBridge.commitText(polishedText, 1)) return failed(fullRawTranscript, DraftFailure.UNVERIFIED)
                 } finally {
                     editorBridge.endBatchEdit()
                     isInBatchEdit = false
@@ -618,42 +644,25 @@ class StreamingComposer(
         // Verify that the text immediately before the cursor still matches `writtenText`
         // (whitespace-tolerant: streaming drafts may carry spaces the host or ASR later normalized).
         val replaceLength = if (cursorMovedDuringPolish) -1 else resolveDraftReplaceLength(writtenText)
-        val verified = replaceLength > 0
-        val editorDraftSnapshot = if (verified) {
-            editorBridge.getTextBeforeCursor(replaceLength, 0)?.toString()
-        } else {
-            null
+        fun unchanged() = failed(writtenText, DraftFailure.UNVERIFIED)
+        if (replaceLength <= 0) return unchanged()
+        val rawDraft = editorBridge.getTextBeforeCursor(replaceLength, 0)?.toString() ?: return unchanged()
+        if (rawDraft.length != replaceLength || rawDraft.filterNot { it.isWhitespace() } != writtenText.filterNot { it.isWhitespace() }) {
+            return unchanged()
         }
-
-        if (!verified) {
-            // Verification failed: user edited or moved cursor -> NEVER overwrite!
-            state = State.Done
-            return ComposerFinalizeOutcome(
-                appliedToEditor = false,
-                wasFrozen = false,
-                rawWrittenText = writtenText,
-                finalCommittedText = writtenText,
-                undoSnapshot = null
-            )
+        // An identical final already occupies this turn's range. A second identical utterance
+        // belongs to the user; the suffix raw + polished is NOT evidence of a failed deletion.
+        if (rawDraft != polishedText) {
+            isInBatchEdit = true
+            editorBridge.beginBatchEdit()
+            try {
+                editorBridge.finishComposingText()
+                replaceDraft(rawDraft, polishedText)?.let { return failed(rawDraft, it) }
+            } finally {
+                editorBridge.endBatchEdit()
+                isInBatchEdit = false
+            }
         }
-
-        isInBatchEdit = true
-        editorBridge.beginBatchEdit()
-        try {
-            // Delete-then-commit relative to the verified cursor is honored by far more host editors
-            // (e.g. mobile QQ) than setComposingRegion, which some hosts acknowledge but silently ignore,
-            // causing the polished text to be appended after the raw draft ("重复两遍").
-            editorBridge.finishComposingText()
-            editorBridge.deleteSurroundingText(replaceLength, 0)
-            editorBridge.commitText(polishedText, 1)
-        } finally {
-            editorBridge.endBatchEdit()
-            isInBatchEdit = false
-        }
-        repairDuplicatedDraftIfHostIgnoredDeletion(
-            rawDraft = editorDraftSnapshot ?: writtenText,
-            polished = polishedText
-        )
 
         state = State.Done
         val undo = UndoSnapshot(
@@ -699,24 +708,48 @@ class StreamingComposer(
         return -1
     }
 
-    /**
-     * Post-write safety net: if the host ignored the deletion and the buffer now ends with
-     * `rawDraft + polished`, remove both and commit the polished text exactly once.
-     */
-    private fun repairDuplicatedDraftIfHostIgnoredDeletion(rawDraft: String, polished: String) {
-        if (rawDraft.isEmpty() || polished.isEmpty()) return
-        val duplicated = rawDraft + polished
-        val tail = editorBridge.getTextBeforeCursor(duplicated.length, 0)?.toString() ?: return
-        if (tail != duplicated) return
-        isInBatchEdit = true
-        editorBridge.beginBatchEdit()
-        try {
-            editorBridge.deleteSurroundingText(duplicated.length, 0)
-            editorBridge.commitText(polished, 1)
-        } finally {
-            editorBridge.endBatchEdit()
-            isInBatchEdit = false
+    private fun failed(raw: String, reason: DraftFailure): ComposerFinalizeOutcome {
+        state = State.Done
+        val verified = if (reason == DraftFailure.UNVERIFIED) "" else raw
+        return ComposerFinalizeOutcome(false, false, raw, verified, null, reason)
+    }
+
+    /** null = verified replacement. A successful API return alone does not prove the edit. */
+    private fun replaceDraft(raw: String, replacement: String, retained: String = ""): DraftFailure? {
+        val prefix = anchorPrefix + retained
+        val right = editorBridge.getTextAfterCursor(ANCHOR_PREFIX_WINDOW)?.toString() ?: return DraftFailure.UNVERIFIED
+        fun matches(tail: String): Boolean {
+            val expected = prefix + tail
+            val left = editorBridge.getTextBeforeCursor(expected.length + 1, 0)?.toString() ?: return false
+            return (if (anchor <= anchorPrefix.length) left == expected else left.endsWith(expected)) &&
+                editorBridge.getTextAfterCursor(ANCHOR_PREFIX_WINDOW)?.toString() == right
         }
+        if (!matches(raw)) return DraftFailure.UNVERIFIED
+        if (raw.isEmpty()) {
+            editorBridge.commitText(replacement, 1)
+            return if (matches(replacement)) null else DraftFailure.UNVERIFIED
+        }
+        if (anchor > Int.MAX_VALUE - retained.length - raw.length) return DraftFailure.UNVERIFIED
+        val selected = editorBridge.replaceSelectedDraft(anchor + retained.length, raw, replacement)
+        if (selected != null) {
+            return when {
+                selected && matches(replacement) -> null
+                matches(raw) -> DraftFailure.ORIGINAL_VERIFIED
+                else -> DraftFailure.UNVERIFIED
+            }
+        }
+        // Legacy bridges only. Restore once only when both edges still prove the exact gap.
+        if (anchor != anchorPrefix.length) return DraftFailure.UNVERIFIED
+        if (!editorBridge.deleteSurroundingText(raw.length, 0) && !matches("")) return DraftFailure.UNVERIFIED
+        if (matches(raw)) editorBridge.deleteSurroundingText(raw.length, 0)
+        if (matches(raw)) return DraftFailure.ORIGINAL_VERIFIED
+        if (!matches("")) return DraftFailure.UNVERIFIED
+        if (replacement.isEmpty()) return null
+        editorBridge.commitText(replacement, 1)
+        if (matches(replacement)) return null
+        if (!matches("")) return DraftFailure.UNVERIFIED
+        editorBridge.commitText(raw, 1)
+        return if (matches(raw)) DraftFailure.RESTORED else DraftFailure.UNVERIFIED
     }
 
     /**

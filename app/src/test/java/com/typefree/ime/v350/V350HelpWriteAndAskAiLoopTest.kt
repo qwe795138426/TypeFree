@@ -25,6 +25,11 @@ import com.typefree.ime.ime.KeyboardTabMode
 import com.typefree.ime.ime.TypingController
 import com.typefree.ime.ime.UndoSnapshot
 import com.typefree.ime.ime.VoiceController
+import com.typefree.ime.ime.StreamingComposer
+import com.typefree.ime.ime.InputConnectionEditorBridge
+import com.typefree.ime.ime.DraftFailure
+import com.typefree.ime.ime.VoicePhase
+import com.typefree.ime.network.asr.LiveTranscript
 import com.typefree.ime.ime.VoiceSubPanel
 import com.typefree.ime.ime.chrome.TopBarSlotPolicy
 import com.typefree.ime.network.AiPipelineEngine
@@ -34,6 +39,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -78,7 +92,9 @@ class V350HelpWriteAndAskAiLoopTest {
             return textBuffer.substring(cursorEnd, end)
         }
 
-        override fun getSelectedText(flags: Int): CharSequence {
+        var selectionRead: (() -> CharSequence?)? = null
+        override fun getSelectedText(flags: Int): CharSequence? {
+            selectionRead?.let { return it() }
             return if (cursorStart != cursorEnd) {
                 val s = cursorStart.coerceAtMost(cursorEnd)
                 val e = cursorStart.coerceAtLeast(cursorEnd)
@@ -88,8 +104,12 @@ class V350HelpWriteAndAskAiLoopTest {
 
         override fun getCursorCapsMode(reqModes: Int): Int = 0
 
-        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText {
+        var unavailable = false
+        var partial = false
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
+            if (unavailable) return null
             val et = ExtractedText()
+            et.partialStartOffset = if (partial) 0 else -1
             et.text = textBuffer.toString()
             et.selectionStart = cursorStart
             et.selectionEnd = cursorEnd
@@ -116,7 +136,16 @@ class V350HelpWriteAndAskAiLoopTest {
         override fun setComposingRegion(start: Int, end: Int): Boolean = true
         override fun finishComposingText(): Boolean = true
 
+        var rejectWrite = false
+        var dropSelectedOnFailure = false
         override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            if (rejectWrite) {
+                if (dropSelectedOnFailure) {
+                    textBuffer.delete(cursorStart, cursorEnd)
+                    cursorEnd = cursorStart
+                }
+                return false
+            }
             val str = text?.toString().orEmpty()
             actionsHistory.add("commitText('$str')")
             val s = cursorStart.coerceAtMost(cursorEnd)
@@ -162,7 +191,7 @@ class V350HelpWriteAndAskAiLoopTest {
         ): Boolean = true
     }
 
-    private class FullSimulatedImeHost(
+    internal class FullSimulatedImeHost(
         override val aiEngine: AiPipelineEngine = AiPipelineEngine(),
         initialState: ImeUiState = ImeUiState(),
         var mockConnection: SimulatedEditorInputConnection? = null
@@ -636,6 +665,238 @@ class V350HelpWriteAndAskAiLoopTest {
     // =========================================================================
     // 5. 帮写有草稿态：免开口芯片与按住说话成稿的原地替换闭环
     // =========================================================================
+
+    private fun checkFullField(action: String, original: String, changeWhitespace: Boolean = false) = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                .body("""{"choices":[{"message":{"content":"新正文"}}]}""".toResponseBody()).build()
+        }.build()
+        val editor = SimulatedEditorInputConnection(original)
+        val host = FullSimulatedImeHost(aiEngine = AiPipelineEngine(httpClient = client), mockConnection = editor)
+        host.repository.updateSettings { settings ->
+            settings.copy(pipelineMode = com.typefree.ime.data.PipelineMode.DUAL_STAGE,
+                llmConfig = settings.llmConfig.copy(apiKey = "fake", baseUrl = "https://example.invalid/v1"))
+        }
+        val controller = VoiceController(host, { error("Unexpected recording") }, {}, {})
+        try {
+            if (action == "draft") {
+                controller.openOrRestoreVoicePenPanel()
+                controller.runHelpWriteDraftTransform(HelpWritePromptPreset("transform_polish", "润色", "润色"))
+            } else controller.openAskAiCardPanel()
+            withTimeout(5000) { host.scope.coroutineContext.job.children.toList().joinAll() }
+            val request = requests.single()
+            assertTrue(request.contains("原文甲"))
+            assertFalse(request.contains("  原文甲"))
+            assertFalse(request.contains("原文甲\\n\\t"))
+            if (action != "draft") {
+                assertEquals("新正文", host.stateFlow.value.askAiAnswer)
+                if (changeWhitespace) editor.commitText(" ", 1)
+                if (action == "clear") controller.dismissAskAiAndClearEditor() else controller.commitAskAiAnswerToEditor()
+            }
+            if (changeWhitespace) {
+                assertEquals(original + " ", editor.currentText())
+                assertTrue(host.undoSnapshots.isEmpty())
+                assertEquals(VoiceSubPanel.ASK_AI_CARD, host.stateFlow.value.voiceSubPanel)
+            } else {
+                assertEquals(if (action == "clear") "" else "新正文", editor.currentText())
+                assertEquals(original, host.undoSnapshots.single().replacedOriginalText)
+                assertTrue(host.triggerUndo())
+                assertEquals(original, editor.currentText())
+            }
+        } finally { host.dispose() }
+    }
+
+    @Test fun draftKeepsExactWhitespaceForVerificationAndUndo() {
+        checkFullField("draft", "原文甲")
+        checkFullField("draft", "  原文甲\n\t")
+    }
+
+    @Test fun askAiFillKeepsExactWhitespaceForVerificationAndUndo() {
+        checkFullField("fill", "原文甲")
+        checkFullField("fill", "  原文甲\n\t")
+    }
+
+    @Test fun askAiClearKeepsExactWhitespaceForVerificationAndUndo() {
+        checkFullField("clear", "原文甲")
+        checkFullField("clear", "  原文甲\n\t")
+    }
+
+    @Test fun askAiRefusesWhitespaceChangeAfterInference() {
+        checkFullField("fill", "  原文甲\n\t", changeWhitespace = true)
+        checkFullField("clear", "  原文甲\n\t", changeWhitespace = true)
+    }
+
+    @Test fun privateWriteFailureDoesNotExposeRecoveryTextOrCreateUndo() {
+        val host = FullSimulatedImeHost(initialState = ImeUiState(isIncognitoMode = true))
+        val controller = VoiceController(host, { error("fake") }, {}, {})
+        val sample = File.createTempFile("synthetic-failure", ".wav")
+        try {
+            controller.reportDraftFailure(com.typefree.ime.ime.ComposerFinalizeOutcome(
+                false, false, "虚构口述", "", null, DraftFailure.UNVERIFIED), sample)
+            val phase = host.stateFlow.value.voicePhase as VoicePhase.Error
+            assertTrue(phase.recoveryText.isEmpty())
+            assertFalse(phase.message.contains("虚构口述"))
+            assertFalse(sample.exists())
+            assertTrue(host.undoSnapshots.isEmpty())
+        } finally { sample.delete(); host.dispose() }
+    }
+
+    @Test fun failedSelectionReadLeavesTheNextKeystrokeAfterTheDraft() {
+        for (throws in listOf(false, true)) {
+            val editor = SimulatedEditorInputConnection("前原稿后")
+            editor.setSelection(3, 3)
+            editor.selectionRead = { if (throws) error("host read failed") else null }
+            val bridge = InputConnectionEditorBridge { editor }
+            assertFalse(bridge.replaceSelectedDraft(1, "原稿", "润色稿"))
+            assertTrue(editor.actionsHistory.contains("setSelection(1, 3)"))
+            assertEquals("前原稿后", editor.currentText())
+            editor.commitText("字", 1)
+            assertEquals("前原稿字后", editor.currentText())
+        }
+    }
+
+    @Test fun noTemporarySelectionWithoutConfirmedOriginalCaret() {
+        val editor = SimulatedEditorInputConnection("前原稿后")
+        val bridge = InputConnectionEditorBridge { editor }
+        editor.setSelection(0, 1)
+        assertFalse(bridge.replaceSelectedDraft(1, "原稿", "润色稿"))
+        assertEquals(0 to 1, editor.cursorStart to editor.cursorEnd)
+        editor.setSelection(3, 3)
+        editor.unavailable = true
+        assertFalse(bridge.replaceSelectedDraft(1, "原稿", "润色稿"))
+        assertFalse(editor.actionsHistory.contains("setSelection(1, 3)"))
+    }
+
+    @Test fun failedReadDoesNotMoveAnotherSelectionOrAnotherBinding() {
+        for (change in listOf("selection", "rebind", "retire")) {
+            val editor = SimulatedEditorInputConnection("前原稿后原稿")
+            val next = SimulatedEditorInputConnection(editor.currentText())
+            editor.setSelection(3, 3)
+            next.setSelection(1, 3)
+            next.actionsHistory.clear()
+            var bound: InputConnection? = editor
+            editor.selectionRead = {
+                when (change) {
+                    "selection" -> editor.setSelection(4, 6) // identical words, different range
+                    "rebind" -> bound = next
+                    "retire" -> bound = null // production provider rejects a retired owner
+                }
+                null
+            }
+            assertFalse(InputConnectionEditorBridge { bound }.replaceSelectedDraft(1, "原稿", "润色稿"))
+            assertEquals(if (change == "selection") 4 to 6 else 1 to 3, editor.cursorStart to editor.cursorEnd)
+            assertTrue(next.actionsHistory.isEmpty())
+            assertEquals("前原稿后原稿", editor.currentText())
+        }
+    }
+
+    @Test fun selectedReplacementUsesOneMutationAndReportsOnlyVerifiedOriginals() {
+        for (mode in listOf("ok", "reject", "broken")) {
+            val editor = SimulatedEditorInputConnection("前后")
+            editor.setSelection(1, 1)
+            val host = FullSimulatedImeHost(mockConnection = editor)
+            val controller = VoiceController(host, { error("fake") }, {}, {})
+            try {
+                val composer = StreamingComposer(InputConnectionEditorBridge { host.currentInputConnection() })
+                composer.startSession(1)
+                composer.onTranscriptUpdate(LiveTranscript("原稿", "", 1))
+                composer.onRecordingFinished(needsPolishing = true)
+                editor.actionsHistory.clear()
+                editor.rejectWrite = mode != "ok"
+                editor.dropSelectedOnFailure = mode == "broken"
+                val outcome = composer.applyPolishedResult("润色稿")
+                assertTrue(editor.actionsHistory.contains("setSelection(1, 3)"))
+                assertFalse(editor.actionsHistory.any { it.startsWith("deleteSurroundingText") })
+                if (mode == "ok") {
+                    assertEquals("前润色稿后", editor.currentText())
+                    assertTrue(outcome.appliedToEditor)
+                    assertEquals(1, editor.actionsHistory.count { it.startsWith("commitText") })
+                } else {
+                    assertFalse(outcome.appliedToEditor)
+                    assertNull(outcome.undoSnapshot)
+                    controller.reportDraftFailure(outcome, File("unused.wav"))
+                    val phase = host.stateFlow.value.voicePhase as VoicePhase.Error
+                    if (mode == "broken") {
+                        assertEquals("前后", editor.currentText())
+                        assertEquals(DraftFailure.UNVERIFIED, outcome.failure)
+                        assertEquals("原稿", phase.recoveryText)
+                        assertFalse(phase.message.contains("仍在"))
+                        controller.onInputBindingChanged()
+                        assertEquals(VoicePhase.Idle, host.stateFlow.value.voicePhase)
+                    } else {
+                        assertEquals("前原稿后", editor.currentText())
+                        assertEquals(DraftFailure.ORIGINAL_VERIFIED, outcome.failure)
+                        assertTrue(phase.message.contains("原文仍在"))
+                    }
+                }
+            } finally { host.dispose() }
+        }
+    }
+
+    @Test
+    fun sameAppIdenticalEditorsRejectDelayedFinalOnEitherSideOfNewFinal() {
+        for (lateFirst in listOf(true, false)) {
+            val first = SimulatedEditorInputConnection("通知：")
+            val second = SimulatedEditorInputConnection("通知：")
+            val host = FullSimulatedImeHost(mockConnection = first)
+            val controller = VoiceController(host, { error("fake ASR") }, {}, {})
+            fun stoppedRecording(text: String): () -> Unit {
+                val owner = controller.beginRecordingGeneration()
+                return {
+                    if (controller.claimRecordingFinal(owner)) {
+                        controller.commitPipelineOutput(text, "", 1L)
+                    }
+                }
+            }
+            try {
+                controller.onEditorTargetChanged("example.app", 0, false)
+                val deliverA = stoppedRecording("旧结果")
+                host.mockConnection = second
+                controller.onInputBindingChanged()
+                controller.onEditorTargetChanged("example.app", 0, true)
+                val deliverB = stoppedRecording("明天开会")
+                if (lateFirst) deliverA()
+                deliverB()
+                if (!lateFirst) deliverA()
+                deliverB()
+                assertEquals("通知：", first.currentText())
+                assertEquals("通知：明天开会", second.currentText())
+                assertEquals(1, second.actionsHistory.count { it.startsWith("commitText") })
+                val reused = stoppedRecording("旧代理")
+                controller.onInputBindingChanged() // same InputConnection proxy, new binding
+                reused()
+                val swapped = stoppedRecording("迟到")
+                host.mockConnection = first // no lifecycle notification yet
+                swapped()
+                assertEquals("通知：", first.currentText())
+                host.mockConnection = second
+                stoppedRecording("明天开会")()
+                assertEquals("通知：明天开会明天开会", second.currentText())
+            } finally { host.dispose() }
+        }
+    }
+
+    @Test
+    fun absentPartialOrStaleExtractionNeverTriggersWholeEditorReplacement() {
+        val editor = SimulatedEditorInputConnection("原文")
+        val host = FullSimulatedImeHost(mockConnection = editor)
+        val controller = VoiceController(host, { error("fake ASR") }, {}, {})
+        try {
+            editor.unavailable = true
+            assertFalse(controller.replaceFullEditorTextSafely("替代", "原文"))
+            editor.unavailable = false
+            editor.partial = true
+            assertFalse(controller.replaceFullEditorTextSafely("替代", "原文"))
+            editor.partial = false
+            assertFalse(controller.replaceFullEditorTextSafely("替代", "旧稿"))
+            assertEquals("原文", editor.currentText())
+            assertTrue(host.undoSnapshots.isEmpty())
+            assertTrue(editor.actionsHistory.none { it.startsWith("delete") || it.startsWith("commitText") })
+        } finally { host.dispose() }
+    }
 
     @Test
     fun helpMeWrite_withDraft_replacesEditorTextInPlace_andSupportsUndo() {
