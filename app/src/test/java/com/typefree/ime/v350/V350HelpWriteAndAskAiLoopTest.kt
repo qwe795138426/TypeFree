@@ -65,7 +65,7 @@ class V350HelpWriteAndAskAiLoopTest {
     /**
      * 模拟可交互的真实 InputConnection，支持完整的 batchEdit、setSelection、commitText、deleteSurroundingText。
      */
-    private class SimulatedEditorInputConnection(initialText: String = "") : InputConnection {
+    internal class SimulatedEditorInputConnection(initialText: String = "") : InputConnection {
         var textBuffer: StringBuilder = StringBuilder(initialText)
         var cursorStart: Int = initialText.length
         var cursorEnd: Int = initialText.length
@@ -182,7 +182,7 @@ class V350HelpWriteAndAskAiLoopTest {
         ): Boolean = true
     }
 
-    private class FullSimulatedImeHost(
+    internal class FullSimulatedImeHost(
         override val aiEngine: AiPipelineEngine = AiPipelineEngine(),
         initialState: ImeUiState = ImeUiState(),
         var mockConnection: SimulatedEditorInputConnection? = null

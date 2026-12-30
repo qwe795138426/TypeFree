@@ -27,6 +27,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.fail
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -403,11 +404,14 @@ class V350PureHelpWriteAndAskAiTest {
 
     @Test
     fun upgrade2_askAiCardActions_clearEditorAndCopyAndCommit() {
-        val host = FakeImeHost(
+        val editor = V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection("什么是微服务架构？")
+        val host = V350HelpWriteAndAskAiLoopTest.FullSimulatedImeHost(
+            mockConnection = editor,
             initialState = ImeUiState(
                 tabMode = KeyboardTabMode.VOICE,
                 voiceSubPanel = VoiceSubPanel.ASK_AI_CARD,
-                askAiQuery = "什么是微服务架构？",
+                currentEditorText = editor.currentText(),
+                askAiQuery = editor.currentText(),
                 askAiAnswer = "微服务是一种将单体应用拆分为多个独立服务、通过轻量通信协同的架构风格。"
             )
         ).apply {
@@ -427,14 +431,17 @@ class V350PureHelpWriteAndAskAiTest {
 
         // 2. 知道了（清空输入框），压入撤回快照并切回 QWERTY
         controller.dismissAskAiAndClearEditor()
+        assertEquals("", editor.currentText())
         assertEquals(KeyboardTabMode.QWERTY, host.stateFlow.value.tabMode)
         assertEquals(VoiceSubPanel.NONE, host.stateFlow.value.voiceSubPanel)
         assertEquals("", host.stateFlow.value.currentEditorText)
         assertEquals(1, host.undoSnapshots.size)
         assertEquals("什么是微服务架构？", host.undoSnapshots[0].replacedOriginalText)
 
-        // 3. 填入输入框
+        // 3. 用户输入新问题后，将答案填入输入框
+        assertTrue(editor.commitText("什么是微服务？", 1))
         host.stateFlow.value = host.stateFlow.value.copy(
+            currentEditorText = editor.currentText(),
             tabMode = KeyboardTabMode.VOICE,
             voiceSubPanel = VoiceSubPanel.ASK_AI_CARD,
             askAiQuery = "什么是微服务？",
@@ -443,7 +450,44 @@ class V350PureHelpWriteAndAskAiTest {
         controller.commitAskAiAnswerToEditor()
         assertEquals(KeyboardTabMode.QWERTY, host.stateFlow.value.tabMode)
         assertEquals("服务拆分与轻量通信架构", host.stateFlow.value.currentEditorText)
+        assertEquals("服务拆分与轻量通信架构", editor.currentText())
+        assertEquals(2, host.undoSnapshots.size)
+        assertEquals("什么是微服务？", host.undoSnapshots.last().replacedOriginalText)
 
+        host.dispose()
+    }
+
+    @Test
+    fun upgrade2_askAiCardActions_withoutConnection_keepCardAndDraftWithoutUndo() {
+        val card = ImeUiState(
+            tabMode = KeyboardTabMode.VOICE,
+            voiceSubPanel = VoiceSubPanel.ASK_AI_CARD,
+            currentEditorText = "原问题",
+            askAiQuery = "原问题",
+            askAiAnswer = "回答"
+        )
+        val host = FakeImeHost(initialState = card, simulatedEditorText = card.currentEditorText)
+        val controller = VoiceController(
+            host = host,
+            audioRecorderProvider = { error("Unexpected recording") },
+            onExternalCommitToEngine = { fail("No editor commit expected") },
+            onResetComposing = {}
+        )
+        fun assertNotWritten() {
+            val state = host.stateFlow.value
+            assertEquals(KeyboardTabMode.VOICE, state.tabMode)
+            assertEquals(VoiceSubPanel.ASK_AI_CARD, state.voiceSubPanel)
+            assertEquals(card.currentEditorText, state.currentEditorText)
+            assertEquals(card.askAiAnswer, state.askAiAnswer)
+            assertTrue(host.undoSnapshots.isEmpty())
+            assertTrue(host.committedTexts.isEmpty())
+            assertTrue(host.toasts.last().contains("未确认替换"))
+        }
+        controller.dismissAskAiAndClearEditor()
+        assertNotWritten()
+        host.toasts.clear()
+        controller.commitAskAiAnswerToEditor()
+        assertNotWritten()
         host.dispose()
     }
 
