@@ -1262,7 +1262,7 @@ object DefaultPresets {
             name = "通用灵动",
             emoji = "✨",
             summary = "保留原话语气、识别明确改口、补全自然标点",
-            promptInstruction = "保留人物、人称、引语、姓名、数字和原有口吻，补全自然标点。只删除明确的无意义停顿，只修正同一句中的明确改口。仅在明确要求列表或口述编号时分点。",
+            promptInstruction = "语言自然，标点准确。以用户明确的编辑或写作要求为准。",
             isBuiltIn = true
         ),
         ToneStyle(

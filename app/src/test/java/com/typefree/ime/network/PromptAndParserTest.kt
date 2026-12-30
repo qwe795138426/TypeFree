@@ -91,6 +91,13 @@ class PromptAndParserTest {
         assertTrue(user.contains(style.promptInstruction))
         val legacy = style.copy(promptInstruction = "保持说话人原本的语气与核心意图。清理所有无意义口头禅，自动修正中途改口的内容，补全自然准确的标点符号；若口述了多个并列事项（如第一、第二），自动整理为清晰易读的序号列表。")
         assertEquals(user, PromptBuilder.buildDictationPrompts(speech, legacy, "", emptyList(), "").second)
+        val renamed = legacy.copy(name = "我的随手记", emoji = "笔", summary = "私人标签")
+        val upgraded = PromptBuilder.buildDictationPrompts(speech, renamed, "", emptyList(), "").second
+        assertTrue(upgraded.contains("我的随手记 — ${style.promptInstruction}"))
+        for (other in listOf(legacy.copy(isBuiltIn = false), legacy.copy(id = "custom"))) {
+            assertTrue(PromptBuilder.buildDictationPrompts(speech, other, "", emptyList(), "").second.contains(legacy.promptInstruction))
+        }
+        assertTrue(PromptBuilder.buildSpeakToEditPrompts("小李", "改为小黎", renamed, emptyList()).second.contains("我的随手记 — ${style.promptInstruction}"))
         val custom = style.copy(promptInstruction = "保留我的自定义风格")
         assertTrue(PromptBuilder.buildDictationPrompts(speech, custom, "", emptyList(), "").second.contains(custom.promptInstruction))
         val direct = PromptBuilder.buildMultimodalDirectPrompt(
@@ -105,6 +112,32 @@ class PromptAndParserTest {
             assertTrue(request.contains("不因并列就分点"))
             assertFalse(request.contains("自动清晰分点"))
             assertFalse(request.contains("自动整理为清晰易读的序号列表"))
+        }
+    }
+
+    @Test
+    fun explicitEditingAndWritingAreNotConstrainedByDictationStyle() {
+        val style = DefaultPresets.defaultStyles().single { it.id == "smart_default" }
+        val original = "负责人小李，明天下午三点开会。"
+        val change = "把小李改成小黎，时间不变"
+        val (editSystem, editUser) = PromptBuilder.buildSpeakToEditPrompts(original, change, style, emptyList())
+        assertTrue(editSystem.contains("改名、重排或格式调整优先"))
+        assertTrue(editUser.contains("<selected_text>\n$original\n</selected_text>"))
+        assertTrue(editUser.contains("<voice_instruction>\n$change\n</voice_instruction>"))
+        val brief = "写一份通知，标题叫“放假安排”，大意是明天放假，落款小黎"
+        val (writeSystem, writeUser) = PromptBuilder.buildHelpMeWritePrompts(brief, style, "", emptyList(), "")
+        assertTrue(writeSystem.contains("从大意组织完整稿件"))
+        assertTrue(writeUser.contains("<writing_request>\n$brief\n</writing_request>"))
+        val direct = PromptBuilder.buildMultimodalDirectPrompt(
+            intentMode = com.typefree.ime.data.VoiceIntentMode.HELP_ME_WRITE, selectedText = "",
+            translateTargetLanguage = "", style = style, targetAppName = "", dictionary = emptyList(),
+            surroundingBeforeCursor = "", editorDraft = "明天放假"
+        )
+        for (request in listOf(editSystem + editUser, writeSystem + writeUser, direct)) {
+            assertTrue(request.contains(style.promptInstruction))
+            assertFalse(request.contains("只修正同一句"))
+            assertFalse(request.contains("普通听写"))
+            assertFalse(request.contains("保留人物、人称、引语"))
         }
     }
 
