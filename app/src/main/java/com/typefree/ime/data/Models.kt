@@ -1261,8 +1261,8 @@ object DefaultPresets {
             id = "smart_default",
             name = "通用灵动",
             emoji = "✨",
-            summary = "去口癖、识别口误自我纠正、智能标点与分点排版",
-            promptInstruction = "保持说话人原本的语气与核心意图。清理所有无意义口头禅，自动修正中途改口的内容，补全自然准确的标点符号；若口述了多个并列事项（如第一、第二），自动整理为清晰易读的序号列表。",
+            summary = "保留原话语气、识别明确改口、补全自然标点",
+            promptInstruction = "语言自然，标点准确。以用户明确的编辑或写作要求为准。",
             isBuiltIn = true
         ),
         ToneStyle(
