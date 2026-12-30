@@ -1,173 +1,104 @@
-name: TypeFree CI (Standard Edition)
+name: TypeFree Voice v4.1 (Standard Debug)
 
 on:
   push:
-    branches:
-      - main
-      - "feat/**"
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
-      - ".github/labels.json"
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - "docs/**"
-      - "*.md"
-      - ".github/ISSUE_TEMPLATE/**"
-      - ".github/PULL_REQUEST_TEMPLATE.md"
-      - ".github/labels.json"
+    branches: [ci/voice-v4.1]
 
 permissions:
   contents: read
 
-concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 jobs:
-  hygiene-and-core:
-    name: Repo Hygiene & :core JVM Tests
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-
+  standard:
+    if: github.repository == 'qwe795138426/TypeFree' && github.event.repository.id == 1504386601 && github.event.repository.private == false && github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
-      - name: Enforce EULA & secret tracking guard
+      - name: Verify frozen parent, workflow-only delta and public inputs
         run: |
-          set -euo pipefail
-          FORBIDDEN=$(git ls-files \
-            'app/src/xiaohe/assets/rime/**' \
-            'local_private/**' \
-            'keystore.properties' \
-            '*.jks' \
-            '*.keystore' \
-            '*.table.bin' \
-            '*.prism.bin' \
-            '*.reverse.bin' \
-            '*.brief.idx' \
-            'release/*.apk' || true)
-          if [ -n "$FORBIDDEN" ]; then
-            echo "::error::Tracked forbidden private/signing/binary files detected:"
-            echo "$FORBIDDEN"
-            exit 1
-          fi
-          echo "Repo hygiene verified: 0 forbidden private or signing files tracked."
+          set -eu
+          test "$(git show -s --format=%P HEAD)" = c2df3775d0dc75acbb561510cfd154f9f118ab6a
+          test "$(git rev-parse 'HEAD^1^{tree}')" = 9c79e6bdef35b5e8bacab65cc9e69a089b6a7761
+          test "$(git diff --name-only HEAD^ HEAD)" = '.github/workflows/ci.yml'
+          blocked=$(git ls-files 'local_private/**' 'app/src/xiaohe/assets/**' 'keystore.properties' 'local.properties' '*.jks' '*.keystore' '*.p12' '*.pem' '*.key' '.env*' 'google-services.json' '*.apk' '*.aab' '*.table.bin' '*.prism.bin' '*.reverse.bin' '*.brief.idx' '*.wav' '*.m4a' '*.mp3' '*.ogg' '*.pcm')
+          test -z "$blocked"
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
-          java-version: "17"
+          java-version: '17'
 
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
-
-      - name: Run :core JVM unit tests (if :core module present)
+      - name: Android SDK, NDK and CMake
         run: |
-          if grep -q 'include(":core")' settings.gradle.kts; then
-            ./gradlew :core:test --no-daemon --stacktrace
-          else
-            echo "No :core module in settings.gradle.kts; skipping :core:test."
-          fi
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdkmanager" --licenses >/dev/null
+          "$sdkmanager" --install 'platforms;android-36' 'ndk;28.0.13004108' 'cmake;3.22.1'
 
-      - name: Upload :core test report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: core-jvm-test-report
-          path: core/build/reports/tests/test/
-          if-no-files-found: ignore
-          retention-days: 14
-
-  android-standard:
-    name: Standard Flavor Unit Tests & Debug APK
-    runs-on: ubuntu-latest
-    timeout-minutes: 40
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-
-      - name: Accept Android SDK licenses for NDK & CMake
+      - name: Fetch pinned public native dependencies
         run: |
-          if [ -n "${ANDROID_HOME:-}" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          fi
+          bash rime/src/main/cpp/fetch_librime_deps.sh
+          bash scripts/fetch_offline_deps.sh
 
-      - name: Setup Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+      - name: Full core and Standard Debug unit tests
+        run: ./gradlew :core:test :app:testStandardDebugUnitTest -PusePrivateDict=false --no-daemon --no-parallel --max-workers=2 --console=plain
 
-      - name: Cache upstream librime 1.17.0 C++ dependencies
-        uses: actions/cache@v4
-        with:
-          path: |
-            rime/src/main/cpp/librime
-            rime/src/main/cpp/boost
-            rime/src/main/cpp/snappy
-            rime/src/main/cpp/librime-lua
-            rime/src/main/cpp/librime-lua-deps
-            rime/src/main/cpp/librime-octagram
-            rime/src/main/cpp/librime-predict
-          key: librime-1.17.0-deps-${{ hashFiles('rime/src/main/cpp/fetch_librime_deps.sh') }}
-
-      - name: Fetch upstream librime 1.17.0 dependencies
-        run: bash rime/src/main/cpp/fetch_librime_deps.sh
-
-      - name: Cache offline AI dependencies (sherpa-onnx AAR & llama.cpp)
-        uses: actions/cache@v4
-        with:
-          path: |
-            app/libs/sherpa-onnx-static-link-onnxruntime-2.0.2.aar
-            localai-native/src/main/cpp/llama.cpp
-          key: offline-ai-deps-${{ hashFiles('scripts/fetch_offline_deps.sh') }}
-
-      - name: Fetch offline AI dependencies (sherpa-onnx AAR & llama.cpp)
-        run: bash scripts/fetch_offline_deps.sh
-
-      - name: Resolve flavor Gradle tasks
-        id: tasks
+      - name: Require executed suites (counts only)
         run: |
-          if grep -q 'create("standard")' app/build.gradle.kts; then
-            echo "unit_task=testStandardDebugUnitTest" >> "$GITHUB_OUTPUT"
-            echo "apk_task=assembleStandardDebug" >> "$GITHUB_OUTPUT"
-            echo "apk_dir=app/build/outputs/apk/standard/debug" >> "$GITHUB_OUTPUT"
-          else
-            echo "unit_task=testDebugUnitTest" >> "$GITHUB_OUTPUT"
-            echo "apk_task=assembleDebug" >> "$GITHUB_OUTPUT"
-            echo "apk_dir=app/build/outputs/apk/debug" >> "$GITHUB_OUTPUT"
-          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          from xml.etree import ElementTree as ET
+          core = Path('core/build/test-results/test')
+          app = Path('app/build/test-results/testStandardDebugUnitTest')
+          for folder in (core, app):
+              suites = [ET.parse(p).getroot() for p in folder.glob('TEST-*.xml')]
+              counts = {k: sum(int(s.get(k, '0')) for s in suites) for k in ('tests', 'skipped', 'errors', 'failures')}
+              if counts['tests'] <= counts['skipped'] or counts['errors'] or counts['failures']:
+                  raise SystemExit('Missing or failing test suite')
+              print(folder, counts)
+          for name, minimum in {
+              'ime.ContinuousDictationTest': 13,
+              'ime.VoiceSemanticsTest': 10,
+              'network.OfflineRoutingIntegrationTest': 13,
+              'v27.StreamingComposerAndLiveTranscriptTest': 25,
+              'v29.LiftModeAndLiveWriteDedupTest': 14,
+              'v350.V350HelpWriteAndAskAiLoopTest': 17,
+              'network.PromptAndParserTest': 11,
+              'audio.RecorderServiceDestructionTest': 1, 'ime.PairedSymbolCommitTest': 5,
+          }.items():
+              suite = ET.parse(app / f'TEST-com.typefree.ime.{name}.xml').getroot()
+              count = int(suite.attrib['tests'])
+              if count < minimum or len(suite.findall('testcase')) != count or any(int(suite.attrib[k]) for k in ('skipped', 'failures', 'errors')):
+                  raise SystemExit(f'{name}: incomplete or failing regression')
+              if name == 'v350.V350HelpWriteAndAskAiLoopTest':
+                  required = {
+                      'failedSelectionReadLeavesTheNextKeystrokeAfterTheDraft',
+                      'noTemporarySelectionWithoutConfirmedOriginalCaret',
+                      'failedReadDoesNotMoveAnotherSelectionOrAnotherBinding',
+                  }
+                  if not required <= {c.get('name') for c in suite.findall('testcase')}:
+                      raise SystemExit('Missing editor selection regression')
+              print(f'{name}: {count}/{count} passed')
+          PY
 
-      - name: Run Android Debug unit tests
-        run: ./gradlew ${{ steps.tasks.outputs.unit_task }} --no-daemon --stacktrace
-
-      - name: Assemble Standard Debug APK
+      - name: Build full Standard Debug APK (runner-local only)
         run: |
-          ./gradlew ${{ steps.tasks.outputs.apk_task }} --no-daemon --stacktrace
-          APK_PATH=$(find "${{ steps.tasks.outputs.apk_dir }}" -name "*.apk" | head -n 1)
-          test -f "$APK_PATH"
-          cp "$APK_PATH" TypeFree-standard-debug.apk
-          sha256sum TypeFree-standard-debug.apk | tee TypeFree-standard-debug.apk.sha256
-
-      - name: Upload Standard Debug APK & test reports
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: TypeFree-standard-debug-apk
-          path: |
-            TypeFree-standard-debug.apk
-            TypeFree-standard-debug.apk.sha256
-            app/build/reports/tests/
-          if-no-files-found: ignore
-          retention-days: 14
+          ./gradlew :app:assembleStandardDebug -PusePrivateDict=false --no-daemon --no-parallel --max-workers=2 --console=plain
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          files = list(Path('app/build/outputs/apk/standard/debug').glob('*.apk'))
+          if len(files) != 1:
+              raise SystemExit('Expected one Standard Debug APK')
+          with ZipFile(files[0]) as apk:
+              paths = set(apk.namelist())
+              required = {'classes.dex', 'AndroidManifest.xml', 'lib/arm64-v8a/librime_jni.so', 'lib/arm64-v8a/libtypefree_slm_jni.so'}
+              if not required <= paths:
+                  raise SystemExit('Missing bytecode, manifest or ARM64 libraries')
+              if any(p.lower().endswith(('.wav', '.m4a', '.pcm', '.jks', '.keystore', 'keystore.properties', 'flypy_dict.tsv', 'flypy_dz.tsv')) for p in paths):
+                  raise SystemExit('Unexpected private asset type')
+          PY
+          sha256sum app/build/outputs/apk/standard/debug/*.apk
