@@ -1720,6 +1720,43 @@ class AiPipelineEngine(
         }
     }
 
+    /** Separate from prose transforms: no editor, personal slots, styles or parallel polish.
+     * A disabled/unavailable model returns null; malformed output is not a prose fallback. */
+    internal suspend fun planContinuousSpeech(
+        settings: AppSettings,
+        query: com.typefree.ime.ime.VoiceIntentQuery
+    ): String? = withContext(Dispatchers.IO) {
+        // ASR has already finished. SPEAK_TO_EDIT would incorrectly require a second ASR route.
+        val plan = resolveRoutePlanEnsuringLocalService(AiTask.TEXT_TRANSFORM, settings)
+        val system = com.typefree.ime.ime.VoiceSemantics.SYSTEM
+        val user = query.json()
+        val route = plan.text
+        if (route is TextRoute.Local) {
+            return@withContext executeLocalSlmPrompt(
+                modelId = route.modelId, taskName = AiTask.SPEAK_TO_EDIT.name,
+                prompt = LocalPromptPair(system, user, maxTokens = 1024),
+                temperature = 0f, priority = PRIORITY_EDIT_WRITE, incognito = true
+            ).getOrThrow().text
+        }
+        if (!plan.egressAllowed || route is TextRoute.Blocked || route is TextRoute.RawPassthrough) return@withContext null
+        if (route is TextRoute.CloudMultimodalTextFallback || settings.pipelineMode == PipelineMode.MULTIMODAL_DIRECT) {
+            return@withContext executeCloudMultimodalTextFallback(settings, system, user, callTimeoutMs = 15_000L).text
+        }
+        if (!settings.llmConfig.enabled) return@withContext null
+        val config = resolveEffectiveLlmConfig(settings)
+        if (config.apiKey.isBlank() && !isLocalEndpoint(config.baseUrl)) return@withContext null
+        executeLlmChatWithDiagnostics(config.copy(temperature = 0f), system, user, callTimeoutMs = 15_000L).text
+    }
+
+    internal suspend fun draftContinuousSpeech(settings: AppSettings, instructions: String): String =
+        runTextTransform(
+            settings = settings.copy(dictionary = emptyList()),
+            activeStyle = ToneStyle(name = "自然", emoji = "", summary = "", promptInstruction = "保持用户语气"),
+            rawOrSelectedText = instructions,
+            explicitInstruction = PromptBuilder.CONTINUOUS_DRAFT,
+            includePersonalSlots = false
+        ).getOrThrow().finalOutput
+
     private fun resolveCloudSttDisplayBadge(sttCfg: SttConfig): String {
         return when (sttCfg.protocol) {
             SttProtocol.OPENAI_HTTP -> if (

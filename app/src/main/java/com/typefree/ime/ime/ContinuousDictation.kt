@@ -69,6 +69,9 @@ internal class DictationTurn(initial: CorrectionTarget) {
     private var current = Revision(initial.text, operations = emptyList())
     // Never authorize sending an editor selection (even after local edits) as draft context.
     private var fromSpeech = false
+    private var prefix = ""
+    private var truncated = false
+    private fun sessionTarget() = CorrectionTarget(target.start - prefix.length, prefix + target.text)
     var pending: Revision? = null
         private set
     var status = if (initial.selected) "请说选区修改指令" else "请说话，停顿后自动上屏"
@@ -87,34 +90,49 @@ internal class DictationTurn(initial: CorrectionTarget) {
     suspend fun accept(
         finalText: String,
         editor: CorrectionEditor,
+        classify: (suspend (VoiceIntentQuery) -> String?)? = null,
         generate: suspend (String) -> String
     ): Boolean {
         if (!editor.matches(target) || !plainOutput(finalText)) return false
-        val request = if (pending == null && !target.selected) WritingIntent.request(finalText, current.text.takeIf { fromSpeech }) else null
-        if (request?.replace == true && (!fromSpeech || current.text.isBlank())) {
-            status = "没有可整理的口述，请先说出内容"
-            return true
+        val line = finalText.trim()
+        val query = VoiceIntentQuery(line, fromSpeech && !truncated && sessionTarget().text.isNotBlank(), current.undo != null)
+        val direct = pending != null || VoiceSemantics.literal(line) ||
+            CorrectionGrammar.clean(line) in setOf("撤销", "撤销修改", "撤销纠错", "撤消", "取消")
+        val response = if (direct) null else classify?.invoke(query)
+        currentCoroutineContext().ensureActive()
+        if (!editor.matches(target)) return false
+        val decision = if (response != null) VoiceSemantics.decide(query, response, current) else null
+        val fallback = if (!direct && decision == null && !target.selected) WritingIntent.request(line) else null
+        val request = decision as? VoiceDecision.Write ?: fallback?.let { VoiceDecision.Write(it.replace) }
+        val proposal = when {
+            request != null -> {
+                if (target.selected || (request.session && !query.hasSession)) {
+                    status = "未取得完整口述素材，请缩小范围或重新口述"
+                    return true
+                }
+                val material = if (request.session) sessionTarget() else target
+                if (!editor.matches(material)) return false
+                val instructions = if (request.session) "此前口述：${material.text}\n要求：$line" else line
+                val output = generate(instructions).trim()
+                currentCoroutineContext().ensureActive()
+                if (!plainOutput(output) || output == instructions || output == line || !editor.matches(material)) return false
+                val numbers = Regex("[0-9]+")
+                val supplied = numbers.findAll(instructions).map { it.value }.toSet()
+                val drafted = numbers.findAll(output).map { it.value }.toSet()
+                Revision(
+                    text = output, undo = if (request.session) material.text else "", append = !request.session,
+                    preview = if (supplied != drafted) "草稿中的数字与口述不同，请核对" else null,
+                    label = "已起草，请核对事实", operations = listOf(VoiceOperation.DRAFT), wholeSession = request.session
+                )
+            }
+            decision == VoiceDecision.Unclear -> null
+            decision is VoiceDecision.Change -> decision.revision.takeUnless { target.selected && it.append }
+            else -> SpokenDraft.next(pending ?: current, line, target.selected)
         }
-        val proposal = if (request != null) {
-            val output = generate(request.instructions).trim()
-            if (!plainOutput(output) ||
-                output == request.instructions || !editor.matches(target)) return false
-            val numbers = Regex("[0-9]+")
-            val supplied = numbers.findAll(request.instructions).map { it.value }.toSet()
-            val drafted = numbers.findAll(output).map { it.value }.toSet()
-            Revision(
-                text = output,
-                undo = if (request.replace) current.text else "",
-                append = !request.replace,
-                preview = if (supplied != drafted) "草稿中的数字与口述不同，请核对" else null,
-                label = "已起草，请核对事实",
-                operations = listOf(VoiceOperation.DRAFT)
-            )
-        } else SpokenDraft.next(pending ?: current, finalText, target.selected)
         if (proposal == null) {
             val cancelled = CorrectionGrammar.clean(finalText) == "取消"
             if (cancelled) pending = null
-            status = if (cancelled) "已取消" else "未匹配，未写入；请重说或说「取消」"
+            status = if (cancelled) "已取消" else "意图或目标不明确，未写入。请重说或说「听写，…」保留原话"
             return true
         }
         if (proposal.preview != null) {
@@ -131,16 +149,30 @@ internal class DictationTurn(initial: CorrectionTarget) {
             VoiceOperation.DRAFT -> if (target.selected || (!proposal.append && !fromSpeech)) return false
             null -> return false
         }
-        val start = if (proposal.append) target.end else target.start
-        if (!proposal.append && !target.selected) {
-            if (target.text.isEmpty() || !editor.select(target.start, target.end)) return false
-            if (!editor.matches(target.copy(selected = true))) return false
+        val scope = if (proposal.wholeSession) sessionTarget() else target
+        if (!editor.matches(scope)) return false
+        val start = if (proposal.append) scope.end else scope.start
+        val join = if (proposal.append && fromSpeech) SegmentJoin.between(scope.text, proposal.text) else ""
+        val next = proposal.copy(text = join + proposal.text, undo = proposal.undo?.let { if (it.isEmpty()) it else join + it })
+        if (next.text.length > CORRECTION_LIMIT || (next.undo?.length ?: 0) > CORRECTION_LIMIT) return false
+        if (!proposal.append && !scope.selected) {
+            if (scope.text.isEmpty() || !editor.select(scope.start, scope.end)) return false
+            if (!editor.matches(scope.copy(selected = true))) return false
         }
-        if (!editor.commit(proposal.text)) return false
-        val after = CorrectionTarget(start, proposal.text)
+        if (!editor.commit(next.text)) return false
+        val after = CorrectionTarget(start, next.text)
         if (!editor.matches(after)) return false
-        if (proposal.append) fromSpeech = true
-        current = proposal
+        if (proposal.wholeSession) prefix = ""
+        if (proposal.append) {
+            if (fromSpeech && !truncated) prefix += target.text
+            fromSpeech = true
+        }
+        if (prefix.length + after.text.length > CORRECTION_LIMIT) {
+            // Never present the remaining suffix as if it were the complete session.
+            truncated = true
+            prefix = ""
+        }
+        current = next
         target = after
         status = proposal.label
         return true

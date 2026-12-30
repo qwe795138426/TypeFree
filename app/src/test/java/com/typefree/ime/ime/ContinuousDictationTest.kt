@@ -6,7 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ContinuousDictationTest {
-    private class FakeEditor(var text: String = "前缀🙂", var cursor: Int = text.length) : CorrectionEditor {
+    internal class FakeEditor(var text: String = "前缀🙂", var cursor: Int = text.length) : CorrectionEditor {
         var start = cursor
         var active = true
         var ignoreSelection = false
@@ -79,7 +79,7 @@ class ContinuousDictationTest {
             val turn = DictationTurn(CorrectionTarget(e.cursor, ""))
             turn.say(e, "两点")
             turn.say(e, line)
-            assertEquals("前缀🙂两点$line", e.text)
+            assertEquals("前缀🙂两点，$line", e.text)
         }
     }
 
@@ -174,7 +174,7 @@ class ContinuousDictationTest {
             observed += editor.text.removePrefix("前缀🙂")
         }
         val first = "明天下午三点开会，记得带电脑"
-        assertEquals(listOf(first, first.replace("三点", "四点"), first, first + "那个文件也带上。"), observed)
+        assertEquals(listOf(first, first.replace("三点", "四点"), first, first + "，那个文件也带上。"), observed)
         assertEquals(4, editor.commits)
     }
 

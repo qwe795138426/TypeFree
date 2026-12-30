@@ -164,15 +164,14 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
                     }
                 } ?: error("ASR timeout")
             }) { transcript ->
-                check(settings == config && current.accept(transcript, editor) { request ->
+                check(settings == config && current.accept(transcript, editor, classify = { query ->
+                    val response = withTimeout(20_000) { host.aiEngine.planContinuousSpeech(config, query) }
+                    ensureActive()
+                    check(settings == config)
+                    response
+                }) { request ->
                     val generated = withTimeoutOrNull(30_000) {
-                        host.aiEngine.runTextTransform(
-                            settings = config.copy(dictionary = emptyList()),
-                            activeStyle = com.typefree.ime.data.ToneStyle(name = "自然", emoji = "", summary = "", promptInstruction = "保持用户语气"),
-                            rawOrSelectedText = request,
-                            explicitInstruction = com.typefree.ime.network.PromptBuilder.CONTINUOUS_DRAFT,
-                            includePersonalSlots = false
-                        ).getOrThrow().finalOutput
+                        host.aiEngine.draftContinuousSpeech(config, request)
                     } ?: error("Draft timeout")
                     ensureActive()
                     check(settings == config)

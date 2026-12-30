@@ -30,7 +30,7 @@ internal fun ContinuousButton(state: ImeUiState, onAction: (ImeUiAction) -> Unit
         ImeLogic.isPasswordEditorInputType(state.currentInputType)) return
     val palette = LocalTypeFreeKeyboardPalette.current
     Text(
-        if (state.effectiveSelectedText.isBlank()) "连续听写" else "口述纠错",
+        if (state.effectiveSelectedText.isBlank()) "智能连说" else "口述纠错",
         color = palette.panelAccentSolid, fontSize = 13.sp,
         modifier = modifier.background(palette.keyCapBg).clickable {
             onAction(ImeUiAction.Continuous(ContinuousControl.START))
@@ -50,7 +50,7 @@ internal fun ContinuousPanel(ui: ContinuousUi, onAction: (ImeUiAction) -> Unit) 
         Text(heading, color = palette.panelAccentSolid, fontSize = 15.sp)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             Text(ui.status, color = palette.keyTextPrimary, fontSize = 14.sp)
-            Text(ui.preview ?: "可以说：把刚才的两点改成三点、撤销。原样输入请说「听写，…」。静音 20 秒或满 2 分钟停止。",
+            Text(ui.preview ?: "用已配置的 AI 识别意图。可说「把刚才这些整理成通知」或「撤销」。静音 20 秒或满 2 分钟停止。",
                 color = palette.keyTextMuted, fontSize = 13.sp)
         }
         Row {
