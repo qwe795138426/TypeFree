@@ -31,7 +31,7 @@ internal class EditorReplacements(
         }
         host.showQuickActionToast(AppStrings.pick(
             host.repository.settings.value.appLanguage,
-            "输入内容已变化或无法写入，未替换", "Editor changed or unavailable. Nothing replaced.", "輸入內容已變化或無法寫入，未替換"
+            "输入内容已变化或无法写入，未确认替换，请核对输入框", "Replacement not confirmed. Check the editor.", "輸入內容已變化或無法寫入，未確認替換，請核對輸入框"
         ))
         return false
     }

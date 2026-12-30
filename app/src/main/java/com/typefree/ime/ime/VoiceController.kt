@@ -1,5 +1,7 @@
 package com.typefree.ime.ime
 
+import android.view.inputmethod.ExtractedTextRequest
+
 import com.typefree.core.offline.AiTask
 import com.typefree.core.offline.AsrRoute
 import com.typefree.core.offline.OfflineMode

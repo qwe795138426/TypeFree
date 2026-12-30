@@ -417,7 +417,6 @@ class V350PureHelpWriteAndAskAiTest {
                 askAiAnswer = "微服务是一种将单体应用拆分为多个独立服务、通过轻量通信协同的架构风格。"
             )
         ).apply {
-            connection = V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection("什么是微服务架构？")
             repository.updateSettings { it.copy(appLanguage = "zh-CN") }
         }
         val controller = VoiceController(
@@ -450,7 +449,6 @@ class V350PureHelpWriteAndAskAiTest {
             askAiQuery = "什么是微服务？",
             askAiAnswer = "服务拆分与轻量通信架构"
         )
-        host.connection = V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection("什么是微服务？")
         controller.commitAskAiAnswerToEditor()
         assertEquals(KeyboardTabMode.QWERTY, host.stateFlow.value.tabMode)
         assertEquals("服务拆分与轻量通信架构", host.stateFlow.value.currentEditorText)
