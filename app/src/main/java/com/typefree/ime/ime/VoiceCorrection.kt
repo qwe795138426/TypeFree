@@ -155,12 +155,22 @@ internal data class WritingIntent(val replace: Boolean) {
         private val organize = Regex("(?:请|麻烦|帮我|替我|给我|把刚才|把上面|把这些|把这段).{0,14}(?:整理成|改写成|润色成|排版成)(?:一[份封篇个则条])?(?:正式的?)?(?:通知|邮件|稿子|文案|公告|邀请函|申请书|发言稿|信|文章)")
         private val reported = Regex("^[‘“\"「]|(?:他说|她说|有人说|原话|例如|比如|能不能|会不会|怎么写|要不要|不用|不要|如果|假如|听写|让他|让她|转述|转告)|[？?]")
 
+        private val prior = Regex("刚才|刚刚|前面|以上|上面|之前|上述|前文|这几段|前几段|刚说|把这些|把这段|prior|previous|above|these notes", RegexOption.IGNORE_CASE)
+        fun refersBack(raw: String): Boolean {
+            val command = organize.find(raw)
+            if (command != null && command.range.first < 3) {
+                // A standalone transformation needs prior material. A following brief belongs
+                // to this turn, even when earlier speech is available in the same session.
+                return prior.containsMatchIn(command.value) || raw.drop(command.range.last + 1)
+                    .trim { it.isWhitespace() || it in "，。！,;；：:.!" }.isEmpty()
+            }
+            return prior.containsMatchIn(raw)
+        }
         fun request(raw: String): WritingIntent? {
             if (reported.containsMatchIn(raw)) return null
             val request = organize.find(raw) ?: write.find(raw) ?: return null
             if (request.range.first > 0 && raw[request.range.first - 1] in "说问让") return null
-            val refersBack = request.range.first < 3 && (organize.containsMatchIn(raw) || raw.contains("刚才"))
-            return WritingIntent(refersBack)
+            return WritingIntent(request.range.first < 3 && refersBack(raw))
         }
     }
 }

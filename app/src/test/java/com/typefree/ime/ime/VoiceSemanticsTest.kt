@@ -69,6 +69,33 @@ class VoiceSemanticsTest {
         }
     }
 
+    @Test fun firstOrganizeRequestContainsItsOwnBrief() = runBlocking {
+        val speech = "帮我整理成一份通知，明天下午三点开会"
+        val output = "通知：明天下午三点开会。"
+        for (scope in listOf("turn", "session")) {
+            val api = Provider(draft(speech, scope), output)
+            val e = FakeEditor()
+            val turn = DictationTurn(CorrectionTarget(e.cursor, ""))
+            assertTrue(api.say(turn, e, speech))
+            assertEquals("前缀🙂$output", e.text)
+            assertEquals(2, api.requests.size)
+            val query = JsonParser.parseString(api.requests.first().second).asJsonObject
+            assertFalse(query["hasSession"].asBoolean)
+            assertEquals(speech, query["speech"].asString)
+            assertTrue(api.requests.last().second.contains(speech))
+            assertFalse(api.requests.last().second.contains("前缀"))
+        }
+        val e = FakeEditor()
+        val turn = DictationTurn(CorrectionTarget(e.cursor, ""))
+        assertTrue(turn.accept(speech, e) { assertEquals(speech, it); output })
+        assertEquals("前缀🙂$output", e.text)
+        val next = "帮我整理成一份通知，周五休息"
+        val api = Provider(draft(next, "session"), "通知：周五休息。")
+        assertTrue(api.say(turn, e, next))
+        assertFalse(api.requests.last().second.contains("开会"))
+        assertEquals("前缀🙂${output}通知：周五休息。", e.text)
+    }
+
     @Test fun threeSegmentsComposeOnlyThisSessionThenReviseAndUndo() = runBlocking {
         val lines = listOf("参加人是小李", "明天两点集合", "记得带电脑")
         val collect = "把刚才这些整理成通知"
@@ -100,19 +127,23 @@ class VoiceSemanticsTest {
         val right = "然后记得带电脑"
         val raw = left + edit + right
         val ops = listOf(op("text", left), op("edit", edit, "mode" to "replace", "old" to "两点", "new" to "三点"), op("text", right))
-        val api = Provider(gson.toJson(ops))
+        val following = "那个文件也带上。"
+        val api = Provider(gson.toJson(ops), intent(op("text", following)))
         val e = FakeEditor()
         val turn = DictationTurn(CorrectionTarget(e.cursor, ""))
         assertTrue(api.say(turn, e, raw))
         assertEquals("前缀🙂明天下午三点开会，记得带电脑", e.text)
         assertEquals(1, e.commits)
+        assertTrue(api.say(turn, e, following))
+        assertEquals("前缀🙂明天下午三点开会，记得带电脑，那个文件也带上。", e.text)
+        assertEquals(2, api.requests.size)
         val invalid = listOf(gson.toJson(ops.reversed()), gson.toJson(ops.dropLast(1)),
             gson.toJson(ops).replace("\"new\":\"三点\"", "\"new\":\"五点\""),
             intent(op("text", raw, "start" to "0")), intent(op("deleteDocument", raw)),
             "[{\"op\":\"undo\",\"op\":\"text\",\"source\":\"$raw\"}]", "[] trailing", "{\"text\":\"arbitrary\"}")
         for (result in invalid) {
             assertTrue(turn.accept(raw, e, { result }) { error("untrusted request") })
-            assertEquals(1, e.commits)
+            assertEquals(2, e.commits)
         }
     }
 
