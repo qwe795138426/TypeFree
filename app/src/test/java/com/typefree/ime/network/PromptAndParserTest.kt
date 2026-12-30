@@ -73,6 +73,16 @@ class PromptAndParserTest {
     }
 
     @Test
+    fun `Chinese prompts separate literal speech narrow edits and authorized writing`() {
+        val dictate = PromptBuilder.DICTATE_SYSTEM_PROMPT
+        assertTrue(dictate.contains("保留前后正文"))
+        assertTrue(dictate.contains("引述、假设"))
+        assertFalse(dictate.contains("王总，请问几点开会"))
+        assertTrue(PromptBuilder.SPEAK_TO_EDIT_SYSTEM_PROMPT.contains("只改指定位置"))
+        assertTrue(PromptBuilder.HELP_ME_WRITE_SYSTEM_PROMPT.contains("【待补】"))
+    }
+
+    @Test
     fun `parseSttResponse strips SenseVoice emotion and language special tokens`() {
         val senseVoiceJson = """{"text":"<|zh|><|NEUTRAL|><|Speech|><|withitn|>今天下午三点开会。"}"""
         assertEquals(
