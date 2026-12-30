@@ -2268,7 +2268,8 @@ class AiPipelineEngine(
         rawOrSelectedText: String,
         explicitInstruction: String? = null,
         targetAppName: String = "",
-        targetPackage: String = ""
+        targetPackage: String = "",
+        includePersonalSlots: Boolean = true
     ): Result<PipelineExecutionResult> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
         try {
@@ -2340,7 +2341,7 @@ class AiPipelineEngine(
             }
 
             val isZh = AppStrings.isChinese(settings.appLanguage)
-            val transformSlotSession = buildTurnPersonalSlotSession(
+            val transformSlotSession = if (!includePersonalSlots) null else buildTurnPersonalSlotSession(
                 settings = settings,
                 incognito = plan.clearLocalStateAfterRun,
                 targetPackage = targetPackage,
@@ -2655,6 +2656,16 @@ class AiPipelineEngine(
         wavFile: File,
         settings: AppSettings,
         activeStyle: ToneStyle
+    ): Result<String> = transcribeAudio(wavFile, settings, activeStyle)
+
+    // No style, editor context or personal vocabulary in command-capable audio requests.
+    internal suspend fun transcribeContinuousAudio(wavFile: File, settings: AppSettings): Result<String> =
+        transcribeAudio(wavFile, settings.copy(dictionary = emptyList()), null)
+
+    private suspend fun transcribeAudio(
+        wavFile: File,
+        settings: AppSettings,
+        activeStyle: ToneStyle?
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
             if (!wavFile.exists() || wavFile.length() <= 44L) {
@@ -2702,7 +2713,7 @@ class AiPipelineEngine(
                     if (mmCfg.apiKey.isBlank() && !isLocalEndpoint(mmCfg.baseUrl)) {
                         return@withContext Result.failure(IllegalStateException("请先在「API 配置」中填写多模态模型 API Key"))
                     }
-                    val prompt = PromptBuilder.buildMultimodalDirectPrompt(
+                    val prompt = if (activeStyle == null) PromptBuilder.CONTINUOUS_TRANSCRIPTION else PromptBuilder.buildMultimodalDirectPrompt(
                         intentMode = VoiceIntentMode.DICTATE,
                         selectedText = "",
                         translateTargetLanguage = "",

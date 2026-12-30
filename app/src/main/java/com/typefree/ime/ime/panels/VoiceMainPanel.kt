@@ -466,6 +466,9 @@ fun VoiceMainPanel(
             }
 
             // Bottom-Center Stadium White Key (`104.dp × 42.dp`, adaptive Enter/Action label)
+            if (!isProcessing && !isRecording && !isTopOverlayExpanded && !uiState.isPunctuationStripOpen) {
+                com.typefree.ime.ime.ContinuousButton(uiState, onAction, Modifier.align(Alignment.CenterStart))
+            }
             val enterInfo = uiState.resolveEnterActionInfo(appLang != AppLang.EN)
             val enterInteraction = remember { MutableInteractionSource() }
             val enterPressed by enterInteraction.collectIsPressedAsState()

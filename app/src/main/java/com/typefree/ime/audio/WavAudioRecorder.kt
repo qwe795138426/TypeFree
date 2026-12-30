@@ -54,7 +54,8 @@ data class RecordedAudioResult(
 
 class WavAudioRecorder private constructor(
     private val context: Context?,
-    private val outputFileOverride: File?
+    private val outputFileOverride: File?,
+    private val streamOnly: Boolean = false
 ) {
     constructor(context: Context) : this(context, null)
 
@@ -289,8 +290,8 @@ class WavAudioRecorder private constructor(
             return Result.failure(IllegalStateException("麦克风当前被其他应用占用或初始化失败"))
         }
 
-        val outFile = resolveOutputFile()
-        val raf = try {
+        val raf = if (streamOnly) null else try {
+            val outFile = resolveOutputFile()
             outFile.parentFile?.mkdirs()
             RandomAccessFile(outFile, "rw").apply {
                 setLength(0L)
@@ -825,6 +826,9 @@ class WavAudioRecorder private constructor(
         private const val WHISPER_LIVE_GAIN = 3.8
         private const val SOFT_KNEE_START = 22000.0
         const val BAR_COUNT = 24
+
+        // Continuous sessions use PCM callbacks only; never populate retry/history audio.
+        internal fun forContinuousInput(context: Context) = WavAudioRecorder(context, null, streamOnly = true)
 
         internal fun createForTesting(outputFile: File): WavAudioRecorder =
             WavAudioRecorder(context = null, outputFileOverride = outputFile)

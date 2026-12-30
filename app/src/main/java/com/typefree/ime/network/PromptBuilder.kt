@@ -20,6 +20,13 @@ object PromptBuilder {
 
     private const val MAX_PROMPT_DICT_ITEMS = 40
 
+    const val CONTINUOUS_DRAFT = """这是明确的写作请求。只按选区内的口述要求组织完整稿件，遵循指定开头、称呼、格式和语气。
+保留已给姓名、时间、事项、主体与落款，不编造事实、地址、承诺或联系方式；必要信息缺失用【待补】。只输出正文，不复述元指令、不追问、不发送。"""
+
+    const val CONTINUOUS_TRANSCRIPTION = """逐字转录语音，只补自然标点。保留方言、引述、口头修正及前后所有正文。
+例如听到“明天下午两点开会，啊，把两点改成三点，然后记得带电脑”，照原话输出，不要执行修改、润色、回答或解释。
+不要猜测姓名、数字或添加内容。无人声仅输出 [EMPTY_SPEECH]。"""
+
     const val DICTATE_SYSTEM_PROMPT: String = """你是 TypeFree AI 语音输入法的核心文本净写引擎。你的唯一职责是将 <raw_speech_transcript> 整理为干净、准确、可直接上屏的文本。
 
 【核心铁律】
