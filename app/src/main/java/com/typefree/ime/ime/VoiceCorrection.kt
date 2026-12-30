@@ -62,13 +62,17 @@ internal object CorrectionGrammar {
     }
 }
 
-/** Never use a partial transcript here. The caller serializes final utterances. */
+/** Internal operations, never a model response format. Reduce each final utterance in order
+ * into one revision so a mixed turn cannot leave half an edit in the editor. */
+internal enum class VoiceOperation { TEXT, EDIT, DRAFT, UNDO }
+
 internal data class Revision(
     val text: String,
     val undo: String? = null,
     val append: Boolean = false,
     val preview: String? = null,
-    val label: String = "已听写"
+    val label: String = "已听写",
+    val operations: List<VoiceOperation> = listOf(VoiceOperation.TEXT)
 )
 
 internal object SpokenDraft {
@@ -92,12 +96,13 @@ internal object SpokenDraft {
         if (line.startsWith("听写，") || line.startsWith("听写,")) return literal(line.drop(3).trimStart())
         if (quote.containsMatchIn(line)) return literal(line)
         val explicit = clean.startsWith("纠错") || clean.startsWith("更正")
-        if (clean.replaceFirst(cue, "") in undo) return current.undo?.let { Revision(it, label = "已撤销纠错") }
+        if (clean.replaceFirst(cue, "") in undo) return current.undo?.let { Revision(it, label = "已撤销纠错", operations = listOf(VoiceOperation.UNDO)) }
         var draft = ""
         var original: String? = null
         var append = true
         var preview: String? = null
         var label = "已听写"
+        val operations = mutableListOf<VoiceOperation>()
         var editing = false
         var prompted = false
         var offset = 0
@@ -121,6 +126,7 @@ internal object SpokenDraft {
                 }
                 val plan = CorrectionGrammar.plan(draft, body) ?: return if (append) literal(line) else null
                 if (original == null) original = draft
+                operations += VoiceOperation.EDIT
                 draft = plan.result
                 label = plan.label
                 if (plan.preview || (append && !prompted && body == clause)) preview = plan.label
@@ -129,6 +135,7 @@ internal object SpokenDraft {
                 val addition = if (editing && clause.startsWith("然后")) {
                     (if (draft.isNotEmpty() && draft.last() in separators) "" else "，") + part.trimStart().removePrefix("然后")
                 } else part
+                if (addition.isNotEmpty() && operations.lastOrNull() != VoiceOperation.TEXT) operations += VoiceOperation.TEXT
                 draft += addition
                 original = original?.plus(addition)
             }
@@ -136,7 +143,7 @@ internal object SpokenDraft {
         }
         if (!editing) return literal(line)
         if (draft.length > CORRECTION_LIMIT || (original?.length ?: 0) > CORRECTION_LIMIT) return null
-        return Revision(draft, original, append, preview, label)
+        return Revision(draft, original, append, preview, label, operations)
     }
 }
 

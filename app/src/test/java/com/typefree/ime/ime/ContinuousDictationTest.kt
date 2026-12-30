@@ -158,6 +158,38 @@ class ContinuousDictationTest {
         assertEquals("前缀🙂小黎到了", e.text)
     }
 
+    @Test fun orderedFinalUtterancesReduceLocallyAndCommitOnceEach() = runBlocking {
+        val mixed = "明天下午两点开会，啊，把两点改成三点，然后记得带电脑"
+        assertEquals(listOf(VoiceOperation.TEXT, VoiceOperation.EDIT, VoiceOperation.TEXT),
+            SpokenDraft.next(Revision(""), mixed)?.operations)
+        val finals = listOf(mixed, "把三点改成四点", "撤销", "那个文件也带上。")
+        val source = Channel<ByteArray>(finals.size)
+        finals.indices.forEach { source.trySend(byteArrayOf(it.toByte())) }
+        source.close()
+        val editor = FakeEditor()
+        val turn = DictationTurn(CorrectionTarget(editor.cursor, ""))
+        val observed = mutableListOf<String>()
+        consumeUtterances(source, { yield(); finals[it.single().toInt()] }) {
+            assertTrue(turn.say(editor, it))
+            observed += editor.text.removePrefix("前缀🙂")
+        }
+        val first = "明天下午三点开会，记得带电脑"
+        assertEquals(listOf(first, first.replace("三点", "四点"), first, first + "那个文件也带上。"), observed)
+        assertEquals(4, editor.commits)
+    }
+
+    @Test fun rejectOperationEnvelopesFromFakeTranscriberAndWriter() = runBlocking {
+        for (payload in listOf("{\"ops\":[]}", " [ {\"edit\":1} ]", "```json\n{}\n```")) {
+            val editor = FakeEditor()
+            val turn = DictationTurn(CorrectionTarget(editor.cursor, ""))
+            assertFalse(turn.say(editor, payload))
+            assertFalse(turn.accept("帮我写一封邮件", editor) { payload })
+            assertEquals(0, editor.commits)
+            assertTrue(turn.say(editor, "[通知] 那个文件明天带上。"))
+            assertEquals("前缀🙂[通知] 那个文件明天带上。", editor.text)
+        }
+    }
+
     @Test fun `PCM silence segmentation emits once and drains tail only once`() {
         val vad = PauseSegmenter(155.0)
         val quiet = ByteArray(6400)

@@ -66,7 +66,7 @@ internal suspend fun consumeUtterances(
 internal class DictationTurn(initial: CorrectionTarget) {
     var target = initial
         private set
-    private var current = Revision(initial.text)
+    private var current = Revision(initial.text, operations = emptyList())
     // Never authorize sending an editor selection (even after local edits) as draft context.
     private var fromSpeech = false
     var pending: Revision? = null
@@ -74,12 +74,22 @@ internal class DictationTurn(initial: CorrectionTarget) {
     var status = if (initial.selected) "请说选区修改指令" else "请说话，停顿后自动上屏"
         private set
 
+    // Both existing APIs return prose. Never interpret a structured response as editor
+    // instructions, or render a JSON envelope/code fence as the draft.
+    private fun plainOutput(value: String): Boolean {
+        val text = value.trim().removePrefix("\uFEFF").trimStart()
+        val array = text.startsWith('[') && text.drop(1).trimStart().firstOrNull() in listOf('{', '[', '"', ']')
+        return value.length in 1..CORRECTION_LIMIT && text.isNotEmpty() &&
+            CorrectionGrammar.validUtf16(value) && !text.startsWith('{') && !array &&
+            !text.startsWith("```") && !text.startsWith("~~~")
+    }
+
     suspend fun accept(
         finalText: String,
         editor: CorrectionEditor,
         generate: suspend (String) -> String
     ): Boolean {
-        if (!editor.matches(target) || finalText.length !in 1..CORRECTION_LIMIT) return false
+        if (!editor.matches(target) || !plainOutput(finalText)) return false
         val request = if (pending == null && !target.selected) WritingIntent.request(finalText, current.text.takeIf { fromSpeech }) else null
         if (request?.replace == true && (!fromSpeech || current.text.isBlank())) {
             status = "没有可整理的口述，请先说出内容"
@@ -87,7 +97,7 @@ internal class DictationTurn(initial: CorrectionTarget) {
         }
         val proposal = if (request != null) {
             val output = generate(request.instructions).trim()
-            if (output.length !in 1..CORRECTION_LIMIT || !CorrectionGrammar.validUtf16(output) ||
+            if (!plainOutput(output) ||
                 output == request.instructions || !editor.matches(target)) return false
             val numbers = Regex("[0-9]+")
             val supplied = numbers.findAll(request.instructions).map { it.value }.toSet()
@@ -97,7 +107,8 @@ internal class DictationTurn(initial: CorrectionTarget) {
                 undo = if (request.replace) current.text else "",
                 append = !request.replace,
                 preview = if (supplied != drafted) "草稿中的数字与口述不同，请核对" else null,
-                label = "已起草，请核对事实"
+                label = "已起草，请核对事实",
+                operations = listOf(VoiceOperation.DRAFT)
             )
         } else SpokenDraft.next(pending ?: current, finalText, target.selected)
         if (proposal == null) {
@@ -112,6 +123,14 @@ internal class DictationTurn(initial: CorrectionTarget) {
             return true
         }
         pending = null
+        // A mixed edit may append only when it starts with newly dictated text. An edit
+        // starting on the current segment, or undo, may never append a copy of that segment.
+        when (proposal.operations.firstOrNull()) {
+            VoiceOperation.TEXT -> if (!proposal.append || target.selected) return false
+            VoiceOperation.EDIT, VoiceOperation.UNDO -> if (proposal.append) return false
+            VoiceOperation.DRAFT -> if (target.selected || (!proposal.append && !fromSpeech)) return false
+            null -> return false
+        }
         val start = if (proposal.append) target.end else target.start
         if (!proposal.append && !target.selected) {
             if (target.text.isEmpty() || !editor.select(target.start, target.end)) return false
