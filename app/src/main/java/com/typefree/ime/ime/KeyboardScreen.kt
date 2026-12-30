@@ -227,6 +227,7 @@ fun KeyboardScreen(
                 verticalArrangement = Arrangement.spacedBy(if (baseIsActiveQwertyGrid) 2.dp else 4.dp)
             ) {
                 when {
+                    uiState.continuous != null -> ContinuousPanel(uiState.continuous, onAction)
                     uiState.isExpressionPanelOpen -> ExpressionSymbolPanelHost(uiState, settings, onAction)
                     uiState.tabMode == KeyboardTabMode.VOICE && resolvedSubPanel == VoiceSubPanel.ASK_AI_CARD ->
                         AskAiCardPanel(uiState = uiState, onAction = onAction)

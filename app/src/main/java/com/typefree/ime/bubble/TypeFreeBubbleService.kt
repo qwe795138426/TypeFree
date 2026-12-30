@@ -114,11 +114,13 @@ import com.typefree.ime.ui.theme.TypeFreeTheme
 import com.typefree.ime.ui.theme.resolveDarkTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -192,6 +194,7 @@ class TypeFreeBubbleService :
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pipelineJob: Job? = null
+    private var captureOwner: Any? = null
     private var activeStreamingSession: StreamingAsrSession? = null
     private var streamingPartialJob: Job? = null
     private var feedbackResetJob: Job? = null
@@ -246,7 +249,7 @@ class TypeFreeBubbleService :
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_CREATE)
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        audioRecorder = WavAudioRecorder(this)
+        audioRecorder = WavAudioRecorder.forBubble(this)
         ensureNotificationChannel()
         registerRestoreBroadcastReceiver()
 
@@ -1201,6 +1204,12 @@ class TypeFreeBubbleService :
     }
 
     private fun startBubbleRecording() {
+        // Idle may already be visible while the previous reader is still exiting on IO.
+        if (audioRecorder.busy) {
+            _holdGestureActive.value = false
+            _holdCancelArmed.value = false
+            return
+        }
         feedbackResetJob?.cancel()
         idleHalfDockJob?.cancel()
         _halfDocked.value = false
@@ -1236,6 +1245,8 @@ class TypeFreeBubbleService :
         val settingsSnap = repository.settings.value
         val streamSession = aiEngine.openLiveStreamingSession(settingsSnap)
 
+        val owner = Any()
+        captureOwner = owner
         val res = audioRecorder.startRecording(
             scope = serviceScope,
             onStreamChunk = if (streamSession != null) {
@@ -1247,6 +1258,7 @@ class TypeFreeBubbleService :
             whisperMode = settingsSnap.whisperModeEnabled,
             onAudioFocusLost = {
                 serviceScope.launch {
+                    if (captureOwner !== owner) return@launch
                     _holdGestureActive.value = false
                     _holdCancelArmed.value = false
                     finishBubbleRecordingAndInject()
@@ -1275,6 +1287,7 @@ class TypeFreeBubbleService :
                 _phase.value = BubblePhase.Recording
             },
             onFailure = { err ->
+                captureOwner = null
                 streamSession?.cancel()
                 _holdGestureActive.value = false
                 _holdCancelArmed.value = false
@@ -1293,14 +1306,16 @@ class TypeFreeBubbleService :
 
     private fun finishBubbleRecordingAndInject() {
         if (_phase.value !is BubblePhase.Recording) return
+        captureOwner = null
+        _phase.value = BubblePhase.Processing("正在结束录音…")
         val releaseStartNano = System.nanoTime()
         val sessionSid = activeVoiceSessionSid.ifBlank { ImeDiagnosticLogger.nextShortSessionId() }
         activeVoiceSessionSid = ""
         val chosenIntentOverride = _sessionIntentOverride.value
         streamingPartialJob?.cancel()
         streamingPartialJob = null
+        // Keep the stream reachable by cancel/destroy until the recorder and tail have drained.
         val liveSession = activeStreamingSession
-        activeStreamingSession = null
         vibrate(strong = true)
         pipelineJob?.cancel()
         pipelineJob = serviceScope.launch {
@@ -1310,6 +1325,7 @@ class TypeFreeBubbleService :
             demoteFromForeground()
             stopRes.fold(
                 onSuccess = { recorded ->
+                    lastPendingRetryAudio = null
                     val settings = repository.settings.value
                     var preTranscribed: String? = null
                     var tailWaitMs = 0L
@@ -1318,6 +1334,8 @@ class TypeFreeBubbleService :
                         _phase.value = BubblePhase.Processing("收尾中…")
                         val tailStart = System.currentTimeMillis()
                         val streamRes = liveSession.finishAndAwaitFinal()
+                        ensureActive()
+                        activeStreamingSession = null
                         tailWaitMs = (System.currentTimeMillis() - tailStart).coerceAtLeast(0L)
 
                         val streamErr = streamRes.exceptionOrNull()
@@ -1394,6 +1412,7 @@ class TypeFreeBubbleService :
                     )
                 },
                 onFailure = { err ->
+                    activeStreamingSession = null
                     liveSession?.cancel()
                     ImeDiagnosticLogger.record(
                         category = "BUBBLE",
@@ -1591,6 +1610,7 @@ class TypeFreeBubbleService :
     }
 
     private fun cancelBubbleAction() {
+        captureOwner = null
         vibrate(strong = false)
         val sid = activeVoiceSessionSid
         activeVoiceSessionSid = ""
@@ -1611,7 +1631,7 @@ class TypeFreeBubbleService :
         _holdCancelArmed.value = false
         _livePartialText.value = ""
         _sessionIntentOverride.value = null
-        serviceScope.launch { audioRecorder.cancelRecording() }
+        serviceScope.launch(start = CoroutineStart.UNDISPATCHED) { audioRecorder.cancelRecording() }
         demoteFromForeground()
         _phase.value = BubblePhase.Idle
     }

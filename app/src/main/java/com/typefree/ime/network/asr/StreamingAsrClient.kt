@@ -2,10 +2,12 @@ package com.typefree.ime.network.asr
 
 import com.typefree.ime.audio.WavAudioRecorder
 import com.typefree.ime.data.SttConfig
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.io.IOException
 
@@ -37,6 +39,27 @@ interface StreamingAsrSession {
 
     /** Immediately aborts the WebSocket session without waiting for results. */
     fun cancel()
+}
+
+/** File producers can suspend; never put their frames through the lossy live startup queue. */
+internal abstract class ReplayableAsrSession : StreamingAsrSession {
+    protected val ready = CompletableDeferred<Unit>()
+    protected val finalDeferred = CompletableDeferred<String>()
+    @Volatile protected var replaying = false
+        private set
+
+    suspend fun awaitReplayReady(timeoutMs: Long) {
+        replaying = true
+        finalDeferred.invokeOnCompletion { cause ->
+            ready.completeExceptionally(cause ?: IOException("文件回放前连接已结束"))
+        }
+        withTimeout(timeoutMs) { ready.await() }
+        if (finalDeferred.isCompleted) throw IOException("文件回放前连接已结束")
+    }
+
+    protected fun checkReplaySend(accepted: Boolean) {
+        if (replaying && !accepted) throw IOException("语音文件未完整发送，已停止转写")
+    }
 }
 
 private class DerivedInterimTranscriptStateFlow(
@@ -110,6 +133,7 @@ interface StreamingAsrClient {
         val normalizedPcm = WavAudioRecorder.normalizePcm16Le(rawPcm)
         val session = openSession(config, hotwords)
         try {
+            (session as? ReplayableAsrSession)?.awaitReplayReady(timeoutMs)
             val chunkSize = WavAudioRecorder.STREAM_CHUNK_BYTES
             var offset = 0
             while (offset < normalizedPcm.size) {

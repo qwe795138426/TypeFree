@@ -22,6 +22,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -652,6 +656,15 @@ fun ErrorContextBanner(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+            if (error.recoveryText.isNotEmpty()) {
+                SelectionContainer {
+                    Text(
+                        text = "写入前的口述：" + error.recoveryText,
+                        modifier = Modifier.heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
+                        color = palette.keyTextMuted, fontSize = 12.sp
+                    )
+                }
+            }
             if (diagTagText.isNotEmpty()) {
                 Text(
                     text = diagTagText,

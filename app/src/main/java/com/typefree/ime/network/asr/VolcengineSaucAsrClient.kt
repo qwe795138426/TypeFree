@@ -7,7 +7,6 @@ import com.typefree.ime.audio.WavAudioRecorder
 import com.typefree.ime.data.SttConfig
 import com.typefree.ime.network.AiPipelineEngine
 import com.typefree.ime.network.EndpointResolver
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -90,7 +89,7 @@ class VolcengineSaucAsrClient(
         httpClient: OkHttpClient,
         request: Request,
         private val fullRequestJson: String
-    ) : StreamingAsrSession {
+    ) : ReplayableAsrSession() {
 
         private val lock = Any()
 
@@ -105,7 +104,6 @@ class VolcengineSaucAsrClient(
         override val transcript: StateFlow<LiveTranscript> = _transcript.asStateFlow()
         private var transcriptRevision: Long = 0L
 
-        private val finalDeferred = CompletableDeferred<String>()
         private val pendingFrames = ArrayDeque<ByteArray>()
 
         private var handshakeSent = false
@@ -120,13 +118,16 @@ class VolcengineSaucAsrClient(
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     synchronized(sendLock) {
                         val initFrame = encodeFullClientRequest(fullRequestJson)
-                        webSocket.send(initFrame.toByteString(0, initFrame.size))
+                        if (!webSocket.send(initFrame.toByteString(0, initFrame.size))) {
+                            ready.completeExceptionally(IOException("语音识别握手发送失败"))
+                        }
 
                         val queued = mutableListOf<ByteArray>()
                         var sendFinalNow = false
                         synchronized(lock) {
                             if (closed) return
                             handshakeSent = true
+                            ready.complete(Unit)
                             while (pendingFrames.isNotEmpty()) {
                                 queued.add(pendingFrames.removeFirst())
                             }
@@ -179,7 +180,7 @@ class VolcengineSaucAsrClient(
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     val snapshot = synchronized(lock) { latestServerText }
                     if (!finalDeferred.isCompleted) {
-                        if (snapshot.isNotBlank()) {
+                        if (!replaying && snapshot.isNotBlank()) {
                             finalDeferred.complete(AiPipelineEngine.cleanRawTranscript(snapshot))
                         } else {
                             finalDeferred.completeExceptionally(
@@ -216,7 +217,7 @@ class VolcengineSaucAsrClient(
                                 revision = transcriptRevision
                             )
                         }
-                        decoded.isFinalPackage || (lastPacketSent && decoded.definiteUtteranceEnded)
+                        decoded.isFinalPackage || (!replaying && lastPacketSent && decoded.definiteUtteranceEnded)
                     }
                     nextTranscript?.let { _transcript.value = it }
                     if (cleaned.isNotEmpty()) {
@@ -260,7 +261,10 @@ class VolcengineSaucAsrClient(
             synchronized(sendLock) {
                 var sendNow = false
                 synchronized(lock) {
-                    if (closed || finishRequested) return
+                    if (closed || finishRequested) {
+                        checkReplaySend(false)
+                        return
+                    }
                     if (handshakeSent) {
                         sendNow = true
                     } else {
@@ -272,7 +276,7 @@ class VolcengineSaucAsrClient(
                 }
                 if (sendNow) {
                     val frame = encodeAudioChunk(pcm16Le, isLast = false)
-                    webSocket.send(frame.toByteString(0, frame.size))
+                    checkReplaySend(webSocket.send(frame.toByteString(0, frame.size)))
                 }
             }
         }
@@ -301,9 +305,10 @@ class VolcengineSaucAsrClient(
                         }
                     }
                 }
+                checkReplaySend(sendEofNow)
                 if (sendEofNow) {
                     val eofFrame = encodeAudioChunk(ByteArray(0), isLast = true)
-                    webSocket.send(eofFrame.toByteString(0, eofFrame.size))
+                    checkReplaySend(webSocket.send(eofFrame.toByteString(0, eofFrame.size)))
                 }
             }
 
@@ -317,7 +322,7 @@ class VolcengineSaucAsrClient(
                 // the server may not emit a new changed-text packet before timeout — salvage `latestServerText`!
                 val salvaged = synchronized(lock) { latestServerText }.trim()
                 cancel()
-                if (salvaged.isNotEmpty() && e !is IOException) {
+                if (!replaying && salvaged.isNotEmpty() && e !is IOException) {
                     Result.success(salvaged)
                 } else {
                     Result.failure(

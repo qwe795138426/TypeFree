@@ -485,7 +485,7 @@ fun HomeSetupScreen(
     }
 
     // Built-in Playground Audio Recorder & State
-    val recorder = remember(context) { WavAudioRecorder(context.applicationContext) }
+    val recorder = remember(context) { WavAudioRecorder.forSetup(context.applicationContext) }
     var sandboxStreamSession by remember { mutableStateOf<StreamingAsrSession?>(null) }
     DisposableEffect(recorder) {
         onDispose {

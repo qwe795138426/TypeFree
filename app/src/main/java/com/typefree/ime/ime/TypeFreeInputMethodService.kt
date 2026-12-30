@@ -98,6 +98,13 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     private val undoStack = ArrayDeque<UndoSnapshot>()
+    private val continuous = ContinuousController(this)
+
+    internal fun invalidateUndoForContinuousInput() {
+        undoStack.clear()
+        lastDictatedFullText = null
+        _imeState.update { it.copy(undoSnapshot = null, rawSelectedText = "", textEditSelectedCharCount = 0) }
+    }
     private var androidCommitExecutor: AndroidCommitExecutor? = null
     private val aiInlineBatchConnection: AiInlineBufferBatchConnection by lazy {
         AiInlineBufferBatchConnection(
@@ -371,6 +378,8 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
+        continuous.reset()
+        voiceController.onInputBindingChanged()
         super.onStartInput(attribute, restarting)
         val incomingPkg = attribute?.packageName.orEmpty()
         val incomingFieldId = attribute?.fieldId ?: 0
@@ -398,6 +407,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+        continuous.reset()
         super.onStartInputView(info, restarting)
         currentEditorFieldId = info?.fieldId ?: 0
         repository.setImeWindowVisible(true)
@@ -528,6 +538,8 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        continuous.reset()
+        voiceController.onInputBindingChanged()
         val wasInlineResize = _imeState.value.isInlineResizeActive
         ImeDiagnosticLogger.record(
             category = "IME_LIFECYCLE",
@@ -571,6 +583,8 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun onFinishInput() {
+        continuous.reset()
+        voiceController.onInputBindingChanged()
         inlineAutofillController.onFinishInputSession()
         typingController.dismissT9QuickPunctuation()
         super.onFinishInput()
@@ -823,6 +837,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
             candidatesStart,
             candidatesEnd
         )
+        if (continuous.selectionChanged(newSelStart, newSelEnd, candidatesStart >= 0 && candidatesEnd > candidatesStart)) return
         val selected = if (newSelStart != newSelEnd && newSelStart >= 0 && newSelEnd >= 0) {
             readSelectedTextSafely()
         } else {
@@ -880,6 +895,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun onWindowHidden() {
+        continuous.reset()
         ImeDiagnosticLogger.record(
             category = "IME_LIFECYCLE",
             event = "onWindowHidden",
@@ -953,6 +969,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun onDestroy() {
+        continuous.reset()
         repository.dailyStatsStore.flushAsync()
         repository.setImeWindowVisible(false)
         voiceController.onDestroy()
@@ -1070,7 +1087,9 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     private fun handleImeUiAction(action: ImeUiAction) {
+        if (_imeState.value.continuous != null && action !is ImeUiAction.Continuous) return
         when (action) {
+            is ImeUiAction.Continuous -> continuous.control(action.control)
             is ImeUiAction.SelectTab -> {
                 if (_imeState.value.isAiInlineInputActive && action.tab == KeyboardTabMode.VOICE) {
                     if (_imeState.value.isFlypyComposing) typingController.resetComposing()
@@ -3172,7 +3191,8 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
             val before = ic.getTextBeforeCursor(1000, 0)?.toString().orEmpty()
             val sel = ic.getSelectedText(0)?.toString().orEmpty()
             val after = ic.getTextAfterCursor(1000, 0)?.toString().orEmpty()
-            (before + sel + after).trim()
+            // Keep the exact snapshot for help-write verification; prompts and previews trim separately.
+            before + sel + after
         } catch (_: Exception) {
             ""
         }

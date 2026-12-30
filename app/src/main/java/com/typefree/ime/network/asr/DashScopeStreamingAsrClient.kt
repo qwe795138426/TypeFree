@@ -7,7 +7,6 @@ import com.typefree.ime.audio.WavAudioRecorder
 import com.typefree.ime.data.SttConfig
 import com.typefree.ime.network.AiPipelineEngine
 import com.typefree.ime.network.EndpointResolver
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -66,7 +65,7 @@ class DashScopeStreamingAsrClient(
         private val taskId: String,
         private val model: String,
         private val language: String
-    ) : StreamingAsrSession {
+    ) : ReplayableAsrSession() {
 
         private val lock = Any()
 
@@ -80,7 +79,6 @@ class DashScopeStreamingAsrClient(
         private val _transcript = MutableStateFlow(LiveTranscript())
         override val transcript: StateFlow<LiveTranscript> = _transcript.asStateFlow()
 
-        private val finalDeferred = CompletableDeferred<String>()
         private val pendingFrames = ArrayDeque<ByteArray>()
         private val sentenceAggregator = SentenceAggregator()
 
@@ -98,7 +96,7 @@ class DashScopeStreamingAsrClient(
                         model = model,
                         language = language
                     )
-                    webSocket.send(runTaskJson)
+                    if (!webSocket.send(runTaskJson)) ready.completeExceptionally(IOException("语音识别握手发送失败"))
                 }
 
                 override fun onMessage(webSocket: WebSocket, text: String) {
@@ -114,7 +112,7 @@ class DashScopeStreamingAsrClient(
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     val snapshot = synchronized(lock) { sentenceAggregator.buildFullText() }
                     if (!finalDeferred.isCompleted) {
-                        if (snapshot.isNotBlank()) {
+                        if (!replaying && snapshot.isNotBlank()) {
                             finalDeferred.complete(AiPipelineEngine.cleanRawTranscript(snapshot))
                         } else {
                             finalDeferred.completeExceptionally(
@@ -141,6 +139,7 @@ class DashScopeStreamingAsrClient(
                         synchronized(lock) {
                             if (closed) return
                             taskStarted = true
+                            ready.complete(Unit)
                             while (pendingFrames.isNotEmpty()) {
                                 framesToFlush.add(pendingFrames.removeFirst())
                             }
@@ -209,7 +208,10 @@ class DashScopeStreamingAsrClient(
             synchronized(sendLock) {
                 var sendDirect = false
                 synchronized(lock) {
-                    if (closed || finishRequested) return
+                    if (closed || finishRequested) {
+                        checkReplaySend(false)
+                        return
+                    }
                     if (taskStarted) {
                         sendDirect = true
                     } else {
@@ -221,7 +223,7 @@ class DashScopeStreamingAsrClient(
                     }
                 }
                 if (sendDirect) {
-                    webSocket.send(pcm16Le.toByteString(0, pcm16Le.size))
+                    checkReplaySend(webSocket.send(pcm16Le.toByteString(0, pcm16Le.size)))
                 }
             }
         }
@@ -249,8 +251,9 @@ class DashScopeStreamingAsrClient(
                         }
                     }
                 }
+                checkReplaySend(sendFinishNow)
                 if (sendFinishNow) {
-                    webSocket.send(buildFinishTaskJson(taskId))
+                    checkReplaySend(webSocket.send(buildFinishTaskJson(taskId)))
                 }
             }
 
@@ -263,7 +266,7 @@ class DashScopeStreamingAsrClient(
                 // If server took slightly longer on `task-finished` after last sentence arrived, salvage partial!
                 val salvaged = _partialText.value.trim()
                 cancel()
-                if (salvaged.isNotEmpty() && e !is IOException) {
+                if (!replaying && salvaged.isNotEmpty() && e !is IOException) {
                     Result.success(salvaged)
                 } else {
                     Result.failure(

@@ -20,8 +20,12 @@ import com.typefree.ime.network.PipelineStage
 import com.typefree.ime.network.VoiceLatencyTraceAssembler
 import com.typefree.ime.network.asr.StreamingAsrSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -40,7 +44,63 @@ class VoiceController(
     private val onResetComposing: () -> Unit
 ) {
     private var activePipelineJob: Job? = null
+    // Short diagnostic SIDs are not ownership tokens. Retire the stream even during its tail wait.
+    internal class RecordingOwner(connection: android.view.inputmethod.InputConnection?) {
+        val binding = java.lang.ref.WeakReference(connection)
+        var delivered = false
+    }
+    @Volatile private var voiceGeneration = RecordingOwner(null)
+
+    internal fun beginRecordingGeneration(): RecordingOwner {
+        invalidateRecording()
+        return RecordingOwner(host.currentInputConnection()).also { voiceGeneration = it }
+    }
+
+    // IME thread only. Neither matching field IDs nor identical text prove ownership.
+    private fun stillBound(owner: RecordingOwner): Boolean = owner === voiceGeneration &&
+        owner.binding.get()?.let { it === host.currentInputConnection() } == true
+
+    private fun checkBinding(owner: RecordingOwner): Boolean {
+        if (stillBound(owner)) return true
+        if (owner === voiceGeneration) onInputBindingChanged()
+        return false
+    }
+
+    internal fun claimRecordingFinal(owner: RecordingOwner): Boolean {
+        if (!checkBinding(owner) || owner.delivered) return false
+        owner.delivered = true
+        return true
+    }
+
+    fun onInputBindingChanged() {
+        invalidateRecording()
+        stopRecordingOnTabSwitchOrWindowHidden()
+        lastKnownSelectionStart = 0
+        lastKnownSelectionEnd = 0
+    }
+    private var recorderCleanup: Job? = null
+    internal val releasingRecorder: Boolean get() = recorderCleanup?.isCompleted == false
+
+    private fun cancelOwnedCapture() {
+        if (releasingRecorder) return
+        val recorder = runCatching { audioRecorderProvider() }.getOrNull() ?: return
+        if (!recorder.ownsCapture) return
+        recorderCleanup = host.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { recorder.cancelRecording() }
+        }
+    }
+
+    private var recordingPipeline: Job? = null
+    private var drainingStream: StreamingAsrSession? = null
+
+    private fun invalidateRecording() {
+        voiceGeneration = RecordingOwner(null)
+        drainingStream?.cancel()
+        drainingStream = null
+        preSessionSurroundingContext = ""
+    }
     private var currentEditorFieldId: Int = 0
+    private var editorPackage = ""
     private var activeStreamingSession: StreamingAsrSession? = null
     private var streamingPreviewJob: Job? = null
     private var handsFreeSilenceJob: Job? = null
@@ -88,7 +148,7 @@ class VoiceController(
         onResetComposing()
         val stateSnap = host.stateFlow.value
         val isPassword = ImeLogic.isPasswordEditorInputType(stateSnap.currentInputType)
-        val editorDraft = if (isPassword) "" else host.readFullEditorTextSafely().trim()
+        val editorDraft = if (isPassword) "" else host.readFullEditorTextSafely()
         val isSocialPkg = com.typefree.ime.ime.panels.HelpWriteChipFilter.isSocialContentPackage(stateSnap.targetPackage)
         val defaultPreset = if (isSocialPkg && editorDraft.isBlank()) {
             com.typefree.ime.ime.panels.HelpWriteChipFilter.creativeGenres.firstOrNull { it.id == "genre_seed_note" }
@@ -445,7 +505,8 @@ class VoiceController(
     fun handleMicPressDown(intentMode: VoiceIntentMode = VoiceIntentMode.DICTATE) {
         val currentPhase = host.stateFlow.value.voicePhase
         if (currentPhase is VoicePhase.Processing) return
-        if (currentPhase is VoicePhase.Recording && currentPhase.isHandsFree) return
+        if (currentPhase is VoicePhase.Recording || releasingRecorder) return
+        val owner = beginRecordingGeneration()
 
         host.tryAutoLearnFromRecentEdit()
         toastDismissJob?.cancel()
@@ -546,11 +607,12 @@ class VoiceController(
         val startRes = audioRecorder.startRecording(
             scope = host.scope,
             onStreamChunk = if (streamSession != null) {
-                { pcmChunk -> streamSession.sendPcmFrame(pcmChunk) }
+                { pcmChunk -> if (owner === voiceGeneration) streamSession.sendPcmFrame(pcmChunk) }
             } else {
                 null
             },
-            onSilencePrefixCleared = {
+            onSilencePrefixCleared = reset@{
+                if (owner !== voiceGeneration) return@reset
                 streamSession?.resetPrefix()
                 activeComposer?.cancelSession(rollbackWrittenText = true)
                 host.stateFlow.update {
@@ -564,7 +626,7 @@ class VoiceController(
             whisperMode = settingsSnap.whisperModeEnabled,
             onAudioFocusLost = { focusChange ->
                 host.scope.launch {
-                    handleAudioFocusLostDuringRecording(focusChange)
+                    if (owner === voiceGeneration) handleAudioFocusLostDuringRecording(focusChange)
                 }
             }
         )
@@ -581,7 +643,7 @@ class VoiceController(
                     onResetComposing()
                     val anchor = resolveCurrentCursorAnchor()
                     val composer = StreamingComposer(
-                        editorBridge = InputConnectionEditorBridge { host.currentInputConnection() }
+                        editorBridge = InputConnectionEditorBridge { owner.binding.get()?.takeIf { stillBound(owner) } }
                     )
                     composer.startSession(
                         anchorCursor = anchor,
@@ -599,6 +661,7 @@ class VoiceController(
                 if (streamSession != null) {
                     streamingPreviewJob = host.scope.launch {
                         streamSession.transcript.collect { liveTranscript ->
+                            if (!stillBound(owner) || activeStreamingSession !== streamSession) return@collect
                             if (lastSessionFirstPartialMs == 0L && liveTranscript.fullText.isNotBlank()) {
                                 lastSessionFirstPartialMs =
                                     ((System.nanoTime() - lastSessionRecStartNano) / 1_000_000L).coerceAtLeast(1L)
@@ -810,14 +873,10 @@ class VoiceController(
         abortActiveStreamingSession()
         activeComposer?.cancelSession(rollbackWrittenText = true)
         activeComposer = null
+        invalidateRecording()
         activePipelineJob?.cancel()
         activePipelineJob = null
-        val audioRecorder = runCatching { audioRecorderProvider() }.getOrNull()
-        if (audioRecorder != null) {
-            host.scope.launch {
-                audioRecorder.cancelRecording()
-            }
-        }
+        cancelOwnedCapture()
         host.stateFlow.update {
             it.copy(
                 voicePhase = VoicePhase.Idle,
@@ -834,9 +893,14 @@ class VoiceController(
         intentOverride: VoiceIntentMode? = null,
         translateLangOverride: String? = null
     ) {
+        if (releasingRecorder || recordingPipeline?.isActive == true) return
+        val owner = voiceGeneration
+        // Close the second-start window while stopRecording suspends on IO.
+        host.stateFlow.update { it.copy(voicePhase = VoicePhase.Processing(stageText = "正在结束录音…")) }
         val releaseStartNano = System.nanoTime()
         val sessionSid = activeVoiceSessionSid.ifBlank { ImeDiagnosticLogger.nextShortSessionId() }
         val liveSession = activeStreamingSession
+        drainingStream = liveSession
         activeStreamingSession = null
         streamingPreviewJob?.cancel()
         streamingPreviewJob = null
@@ -845,9 +909,20 @@ class VoiceController(
 
         val audioRecorder = audioRecorderProvider()
         activePipelineJob?.cancel()
-        activePipelineJob = host.scope.launch {
+        // Install the cleanup guard before the first IO dispatch. Capture is a sibling job,
+        // not a child of this pipeline; cancelling the pipeline alone cannot stop the mic.
+        activePipelineJob = host.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            recorderCleanup = currentCoroutineContext()[Job]
             val stopIoStartNano = System.nanoTime()
-            val stopResult = audioRecorder.stopRecording()
+            val stopResult = try {
+                audioRecorder.stopRecording()
+            } finally {
+                // If cancellation skipped the IO body, stop never took ownership.
+                if (audioRecorder.ownsCapture) withContext(NonCancellable) { audioRecorder.cancelRecording() }
+                recorderCleanup = null
+            }
+            ensureActive()
+            if (!checkBinding(owner)) return@launch
             val stopIoMs = ((System.nanoTime() - stopIoStartNano) / 1_000_000L).coerceAtLeast(1L)
             stopResult.fold(
                 onSuccess = { recorded ->
@@ -866,6 +941,9 @@ class VoiceController(
                         }
                         val tailStart = System.currentTimeMillis()
                         val streamRes = liveSession.finishAndAwaitFinal()
+                        ensureActive()
+                        if (!checkBinding(owner)) return@launch
+                        drainingStream = null
                         tailWaitMs = (System.currentTimeMillis() - tailStart).coerceAtLeast(0L)
 
                         val streamErr = streamRes.exceptionOrNull()
@@ -1007,6 +1085,7 @@ class VoiceController(
                 }
             )
         }
+        recordingPipeline = activePipelineJob
     }
 
     private suspend fun executeVoicePipelineOnWav(
@@ -1020,6 +1099,7 @@ class VoiceController(
         releaseStartNano: Long = 0L,
         sessionSid: String = activeVoiceSessionSid.ifBlank { ImeDiagnosticLogger.nextShortSessionId() }
     ) {
+        val owner = voiceGeneration
         val settings = host.repository.settings.value
         val snapshot = host.stateFlow.value
         val targetPkg = snapshot.targetPackage
@@ -1063,15 +1143,14 @@ class VoiceController(
                 composer.cancelSession(rollbackWrittenText = true)
                 activeComposer = null
             } else {
-                val needsPolish = !StreamingComposer.isSmartDirectDictation(
-                    settings = settings,
-                    intentMode = resolvedIntent,
-                    routePlan = finishRoutePlan
-                )
-                composer.onRecordingFinished(
-                    finalRawTranscript = preTranscribedText.orEmpty(),
-                    needsPolishing = needsPolish
-                )
+                // Flush the raw tail now, but leave the one final (including SMART formatting)
+                // to the already-running pipeline. This does not request another model call.
+                val flush = composer.onRecordingFinished(preTranscribedText.orEmpty(), needsPolishing = true)
+                if (flush?.failure != null) {
+                    activeComposer = null
+                    reportDraftFailure(flush, wavFile)
+                    return
+                }
             }
         }
 
@@ -1123,7 +1202,8 @@ class VoiceController(
             attitudeInstruction = activeAttitudeInstruction,
             editorDraft = if (resolvedIntent == VoiceIntentMode.HELP_ME_WRITE) snapshot.currentEditorText.trim() else "",
             targetPackage = targetPkg,
-            onStageChanged = { stage ->
+            onStageChanged = stageUpdate@{ stage ->
+                if (owner !== voiceGeneration) return@stageUpdate
                 host.stateFlow.update { curr ->
                     curr.copy(
                         voicePhase = VoicePhase.Processing(
@@ -1139,6 +1219,8 @@ class VoiceController(
             }
         )
 
+        currentCoroutineContext().ensureActive()
+        if (!claimRecordingFinal(owner)) return
         pipelineResult.fold(
             onSuccess = { exec ->
                 val finalOutput = exec.finalOutput
@@ -1150,19 +1232,23 @@ class VoiceController(
                 val activeComp = activeComposer
                 activeComposer = null
                 if (activeComp != null) {
-                    finalizeLiveWriteOutput(
+                    val failure = finalizeLiveWriteOutput(
                         composer = activeComp,
                         finalText = finalOutput,
                         rawTranscript = exec.rawTranscript,
                         latencyMs = displayLatencyMs,
                         textBeforeHint = surroundingContext
                     )
+                    if (failure != null) {
+                        reportDraftFailure(failure, wavFile)
+                        return
+                    }
                 } else {
                     if (resolvedIntent == VoiceIntentMode.HELP_ME_WRITE && snapshot.currentEditorText.isNotBlank()) {
-                        replaceFullEditorTextSafely(
+                        if (!replaceFullEditorTextSafely(
                             finalOutput = finalOutput,
                             originalText = snapshot.currentEditorText
-                        )
+                        )) return
                         host.stateFlow.update {
                             it.copy(
                                 voicePhase = VoicePhase.SuccessToast(
@@ -1507,6 +1593,7 @@ class VoiceController(
     }
 
     fun retryLastAudio() {
+        if (releasingRecorder) return
         val currPhase = host.stateFlow.value.voicePhase
         if (currPhase is VoicePhase.Recording || currPhase is VoicePhase.Processing) return
 
@@ -1527,6 +1614,7 @@ class VoiceController(
         }
 
         host.performKeyFeedback(strong = false)
+        beginRecordingGeneration()
         val estimatedDurationMs =
             ((wavFile.length() - 44L).coerceAtLeast(0L) * 1000L) / (WavAudioRecorder.SAMPLE_RATE * 2L)
 
@@ -1534,6 +1622,7 @@ class VoiceController(
         activePipelineJob = host.scope.launch {
             executeVoicePipelineOnWav(wavFile, estimatedDurationMs)
         }
+        recordingPipeline = activePipelineJob
     }
 
     fun dismissErrorBanner() {
@@ -1547,13 +1636,32 @@ class VoiceController(
         }
     }
 
+    internal fun reportDraftFailure(outcome: ComposerFinalizeOutcome, wavFile: File) {
+        val message = when (outcome.failure) {
+            DraftFailure.ORIGINAL_VERIFIED -> "未能替换，已核对原文仍在"
+            DraftFailure.RESTORED -> "替换失败，已恢复原文"
+            else -> "无法确认写入结果，请核对输入框"
+        }
+        val state = host.stateFlow.value
+        val privateField = state.isIncognitoMode || host.repository.settings.value.manualIncognitoMode ||
+            ImeLogic.isPasswordEditorInputType(state.currentInputType)
+        if (privateField) runCatching { wavFile.delete() }
+        activeVoiceSessionSid = ""
+        host.clearAutoLearnBaseline()
+        host.stateFlow.update {
+            it.copy(voicePhase = VoicePhase.Error(message, false, false, false,
+                recoveryText = if (!privateField && outcome.failure == DraftFailure.UNVERIFIED) outcome.rawWrittenText else ""),
+                liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "")
+        }
+    }
+
     private fun finalizeLiveWriteOutput(
         composer: StreamingComposer,
         finalText: String,
         rawTranscript: String,
         latencyMs: Long,
         textBeforeHint: String = ""
-    ) {
+    ): ComposerFinalizeOutcome? {
         val microCfg = host.repository.settings.value.safeMicroTypography()
         val formattedFinalText = if (microCfg.hasAnyActiveRule) {
             com.typefree.core.ai.MicroTypographyFormatter.format(
@@ -1565,25 +1673,8 @@ class VoiceController(
         } else {
             finalText
         }
-        val outcome = if (composer.state == StreamingComposer.State.Done &&
-            formattedFinalText == composer.writtenRawText
-        ) {
-            ComposerFinalizeOutcome(
-                appliedToEditor = true,
-                wasFrozen = composer.wasFrozenDuringSession,
-                rawWrittenText = composer.writtenRawText,
-                finalCommittedText = formattedFinalText,
-                undoSnapshot = ImeLogic.createUndoSnapshot(
-                    committedText = formattedFinalText,
-                    replacedSelection = ""
-                )
-            )
-        } else {
-            composer.applyPolishedResult(
-                polishedText = formattedFinalText,
-                fullRawTranscript = rawTranscript
-            )
-        }
+        val outcome = composer.applyPolishedResult(formattedFinalText, rawTranscript)
+        if (outcome.failure != null) return outcome
 
         val fullBufferAfterCommit = host.readFullEditorTextSafely().ifBlank { outcome.finalCommittedText }
         host.onDictationCommittedForAutoLearn(fullBufferAfterCommit)
@@ -1610,6 +1701,7 @@ class VoiceController(
             )
         }
         scheduleToastReset()
+        return null
     }
 
     fun commitPipelineOutput(
@@ -1678,33 +1770,34 @@ class VoiceController(
         scheduleToastReset()
     }
 
-    fun replaceFullEditorTextSafely(finalOutput: String, originalText: String = "") {
+    fun replaceFullEditorTextSafely(finalOutput: String, originalText: String = ""): Boolean {
         val ic = host.currentInputConnection()
         val currentFull = originalText.ifEmpty { host.readFullEditorTextSafely() }
-        if (ic != null) {
+        val committed = ic != null && runCatching {
             ic.beginBatchEdit()
-            val extracted = runCatching {
-                ic.getExtractedText(android.view.inputmethod.ExtractedTextRequest(), 0)
-            }.getOrNull()
-            val committed = if (extracted?.text != null) {
-                ic.setSelection(0, extracted.text.length)
+            try {
+                val snapshot = ic.getExtractedText(ExtractedTextRequest(), 0) ?: return@runCatching false
+                if (snapshot.startOffset != 0 || snapshot.partialStartOffset != -1 ||
+                    snapshot.text?.toString() != currentFull || ic !== host.currentInputConnection()) return@runCatching false
+                // A prefix-only extraction can still start at zero. Check both edges after
+                // selection; a missing readback is not evidence that the editor is empty.
+                if (!ic.setSelection(0, currentFull.length)) return@runCatching false
+                if (ic.getSelectedText(0)?.toString().orEmpty() != currentFull ||
+                    ic.getTextBeforeCursor(1, 0)?.length != 0 || ic.getTextAfterCursor(1, 0)?.length != 0 ||
+                    ic !== host.currentInputConnection()) {
+                    if (ic === host.currentInputConnection()) ic.setSelection(snapshot.selectionStart, snapshot.selectionEnd)
+                    return@runCatching false
+                }
                 ic.commitText(finalOutput, 1)
-            } else {
-                val beforeLen = runCatching {
-                    ic.getTextBeforeCursor(4000, 0)?.length ?: currentFull.length
-                }.getOrDefault(currentFull.length)
-                val afterLen = runCatching {
-                    ic.getTextAfterCursor(4000, 0)?.length ?: 0
-                }.getOrDefault(0)
-                ic.deleteSurroundingText(beforeLen, afterLen)
-                ic.commitText(finalOutput, 1)
+            } finally {
+                ic.endBatchEdit()
             }
-            ic.endBatchEdit()
-            if (!committed) {
-                recordCommitError(site = "replaceFullEditorTextSafely", icWasNull = false, textLen = finalOutput.length)
-            }
-        } else {
-            recordCommitError(site = "replaceFullEditorTextSafely", icWasNull = true, textLen = finalOutput.length)
+        }.getOrDefault(false)
+        if (!committed) {
+            recordCommitError(site = "replaceFullEditorTextSafely", icWasNull = ic == null, textLen = finalOutput.length)
+            host.stateFlow.update { it.copy(voicePhase = VoicePhase.Idle) }
+            host.showQuickActionToast("无法确认完整原文，未确认替换，请核对输入框")
+            return false
         }
 
         host.clearAutoLearnBaseline()
@@ -1717,6 +1810,7 @@ class VoiceController(
             replacedSelection = currentFull
         )
         host.pushUndoSnapshot(undo)
+        return true
     }
 
     fun runHelpWriteDraftTransform(preset: HelpWritePromptPreset) {
@@ -1731,8 +1825,9 @@ class VoiceController(
             val settings = host.repository.settings.value
             val snapshot = host.stateFlow.value
             val isPassword = ImeLogic.isPasswordEditorInputType(snapshot.currentInputType)
-            val currentDraft = if (isPassword) "" else host.readFullEditorTextSafely().trim().ifBlank { snapshot.currentEditorText.trim() }
-            if (currentDraft.isBlank()) return@launch
+            val originalDraft = if (isPassword) "" else host.readFullEditorTextSafely().ifEmpty { snapshot.currentEditorText }
+            val currentDraft = originalDraft.trim()
+            if (currentDraft.isEmpty()) return@launch
 
             val targetPkg = snapshot.targetPackage
             val targetAppName = snapshot.targetAppName
@@ -1771,7 +1866,7 @@ class VoiceController(
                         settings = settings
                     )
                     val finalOutput = exec.finalOutput
-                    replaceFullEditorTextSafely(finalOutput = finalOutput, originalText = currentDraft)
+                    if (!replaceFullEditorTextSafely(finalOutput = finalOutput, originalText = originalDraft)) return@launch
                     host.stateFlow.update {
                         it.copy(
                             voicePhase = VoicePhase.SuccessToast(
@@ -1832,12 +1927,13 @@ class VoiceController(
                 .ifBlank { stateSnap.rawSelectedText.trim() }
         }
         val fromSelection = selectedText.isNotBlank()
+        // Keep the exact field on the card for subsequent verification and undo, including retries.
         val queryText = if (fromSelection) {
             selectedText
         } else if (isPassword) {
             ""
         } else {
-            host.readFullEditorTextSafely().trim().ifBlank { stateSnap.currentEditorText.trim() }
+            host.readFullEditorTextSafely().ifEmpty { stateSnap.currentEditorText }
         }
         if (queryText.isBlank()) return
 
@@ -1867,7 +1963,7 @@ class VoiceController(
             val snapshot = host.stateFlow.value
             val result = host.aiEngine.runAskAiCardQuery(
                 settings = settings,
-                query = query,
+                query = query.trim(),
                 targetAppName = snapshot.targetAppName
             )
             result.fold(
@@ -1939,7 +2035,7 @@ class VoiceController(
         host.performKeyFeedback(strong = false)
         askAiJob?.cancel()
         val q = host.stateFlow.value.askAiQuery
-        replaceFullEditorTextSafely(finalOutput = "", originalText = q)
+        if (!replaceFullEditorTextSafely(finalOutput = "", originalText = q)) return
         host.stateFlow.update {
             it.copy(
                 tabMode = KeyboardTabMode.QWERTY,
@@ -2016,7 +2112,7 @@ class VoiceController(
                 )
             }
         } else {
-            replaceFullEditorTextSafely(finalOutput = answer, originalText = q)
+            if (!replaceFullEditorTextSafely(finalOutput = answer, originalText = q)) return
             host.stateFlow.update {
                 it.copy(
                     tabMode = KeyboardTabMode.QWERTY,
@@ -2216,10 +2312,12 @@ class VoiceController(
     }
 
     fun onEditorTargetChanged(
-        @Suppress("UNUSED_PARAMETER") pkg: String,
+        pkg: String,
         fieldId: Int,
-        @Suppress("UNUSED_PARAMETER") restarting: Boolean
+        restarting: Boolean
     ) {
+        if (!restarting || fieldId != currentEditorFieldId || pkg != editorPackage) stopRecordingOnTabSwitchOrWindowHidden()
+        editorPackage = pkg
         currentEditorFieldId = fieldId
     }
 
@@ -2245,19 +2343,29 @@ class VoiceController(
     }
 
     fun stopRecordingOnTabSwitchOrWindowHidden() {
+        host.stateFlow.update { state ->
+            val error = state.voicePhase as? VoicePhase.Error
+            if (error?.recoveryText.isNullOrEmpty()) state else state.copy(voicePhase = VoicePhase.Idle)
+        }
         handsFreeSilenceJob?.cancel()
         handsFreeSilenceJob = null
         activeComposer?.cancelSession(rollbackWrittenText = false)
         activeComposer = null
-        if (host.stateFlow.value.voicePhase is VoicePhase.Recording) {
+        // Dropping only the composer while its polish job survives would append a full
+        // second copy through commitPipelineOutput, possibly into the next editor.
+        val recording = host.stateFlow.value.voicePhase is VoicePhase.Recording
+        val processing = recordingPipeline?.isActive == true && recordingPipeline === activePipelineJob
+        if (recording || processing) {
+            invalidateRecording()
+            recordingPipeline?.cancel()
+            recordingPipeline = null
+            activeVoiceSessionSid = ""
+            host.stateFlow.update { it.copy(voicePhase = VoicePhase.Idle, streamingPartialPreview = "") }
+        }
+        if (recording) {
             micPressDownTimeMs = 0L
             abortActiveStreamingSession()
-            val recorder = runCatching { audioRecorderProvider() }.getOrNull()
-            if (recorder != null) {
-                host.scope.launch {
-                    recorder.cancelRecording()
-                }
-            }
+            cancelOwnedCapture()
         }
         if (host.stateFlow.value.liveWriteStatus != LiveWriteUiStatus.INACTIVE) {
             host.stateFlow.update { it.copy(liveWriteStatus = LiveWriteUiStatus.INACTIVE) }
@@ -2265,6 +2373,7 @@ class VoiceController(
     }
 
     fun onDestroy() {
+        invalidateRecording()
         micPressDownTimeMs = 0L
         handsFreeSilenceJob?.cancel()
         handsFreeSilenceJob = null
