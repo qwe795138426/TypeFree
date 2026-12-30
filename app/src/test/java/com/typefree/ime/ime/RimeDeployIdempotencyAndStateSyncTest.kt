@@ -127,6 +127,37 @@ class RimeDeployIdempotencyAndStateSyncTest {
         assertEquals(1, client.selectCalls)
     }
 
+    @Test
+    fun migrationNeverClaimsEditedGeneratedPatchesByHeader() {
+        val root = Files.createTempDirectory("r6-yaml").toFile()
+        try {
+            val shared = root.resolve("shared").apply { mkdirs() }
+            val user = root.resolve("user")
+            shared.resolve("extra.gram").writeText("synthetic")
+            fun deploy() = RimeDataManager(shared, user, TrackingStubRimeClient()).also {
+                assertTrue(it.deployDefaultSync(InputScheme.RIME_T9_PINYIN) is RimeDeploymentState.Ready)
+            }
+            deploy()
+            val grammar = shared.resolve("t9.custom.yaml")
+            val default = shared.resolve("default.custom.yaml")
+            val edited = grammar.readText().replace("collocation_penalty: -12", "collocation_penalty: -9")
+            assertTrue(edited.contains("collocation_penalty: -9"))
+            val extra = default.readText() + "    - schema: manual_test\n"
+            grammar.writeText(edited)
+            default.writeText(extra)
+            // First with stale ownership receipts; then simulate pre-migration data without receipts.
+            repeat(2) { pass ->
+                if (pass == 1) assertTrue(user.resolve(".r6-patches").deleteRecursively())
+                val dm = deploy()
+                assertEquals(edited, grammar.readText())
+                assertEquals(extra, default.readText())
+                dm.syncGrammarPatches(null)
+                assertEquals(edited, grammar.readText())
+                assertFalse(shared.resolve("rime_ice.custom.yaml").exists())
+            }
+        } finally { root.deleteRecursively() }
+    }
+
     private class TrackingStubRimeClient(
         override val isNativeLoaded: Boolean = false
     ) : RimeSessionClient {
