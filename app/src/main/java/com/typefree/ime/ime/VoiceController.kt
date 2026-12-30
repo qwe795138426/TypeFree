@@ -20,8 +20,10 @@ import com.typefree.ime.network.PipelineStage
 import com.typefree.ime.network.VoiceLatencyTraceAssembler
 import com.typefree.ime.network.asr.StreamingAsrSession
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
@@ -77,6 +79,17 @@ class VoiceController(
         lastKnownSelectionEnd = 0
     }
     private var recorderCleanup: Job? = null
+    internal val releasingRecorder: Boolean get() = recorderCleanup?.isCompleted == false
+
+    private fun cancelOwnedCapture() {
+        if (releasingRecorder) return
+        val recorder = runCatching { audioRecorderProvider() }.getOrNull() ?: return
+        if (!recorder.ownsCapture) return
+        recorderCleanup = host.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) { recorder.cancelRecording() }
+        }
+    }
+
     private var recordingPipeline: Job? = null
     private var drainingStream: StreamingAsrSession? = null
 
@@ -492,7 +505,7 @@ class VoiceController(
     fun handleMicPressDown(intentMode: VoiceIntentMode = VoiceIntentMode.DICTATE) {
         val currentPhase = host.stateFlow.value.voicePhase
         if (currentPhase is VoicePhase.Processing) return
-        if (currentPhase is VoicePhase.Recording || recorderCleanup?.isCompleted == false) return
+        if (currentPhase is VoicePhase.Recording || releasingRecorder) return
         val owner = beginRecordingGeneration()
 
         host.tryAutoLearnFromRecentEdit()
@@ -863,12 +876,7 @@ class VoiceController(
         invalidateRecording()
         activePipelineJob?.cancel()
         activePipelineJob = null
-        val audioRecorder = runCatching { audioRecorderProvider() }.getOrNull()
-        if (audioRecorder != null) {
-            recorderCleanup = host.scope.launch {
-                audioRecorder.cancelRecording()
-            }
-        }
+        cancelOwnedCapture()
         host.stateFlow.update {
             it.copy(
                 voicePhase = VoicePhase.Idle,
@@ -885,7 +893,7 @@ class VoiceController(
         intentOverride: VoiceIntentMode? = null,
         translateLangOverride: String? = null
     ) {
-        if (recordingPipeline?.isActive == true) return
+        if (releasingRecorder || recordingPipeline?.isActive == true) return
         val owner = voiceGeneration
         // Close the second-start window while stopRecording suspends on IO.
         host.stateFlow.update { it.copy(voicePhase = VoicePhase.Processing(stageText = "正在结束录音…")) }
@@ -901,9 +909,18 @@ class VoiceController(
 
         val audioRecorder = audioRecorderProvider()
         activePipelineJob?.cancel()
-        activePipelineJob = host.scope.launch {
+        // Install the cleanup guard before the first IO dispatch. Capture is a sibling job,
+        // not a child of this pipeline; cancelling the pipeline alone cannot stop the mic.
+        activePipelineJob = host.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            recorderCleanup = currentCoroutineContext()[Job]
             val stopIoStartNano = System.nanoTime()
-            val stopResult = audioRecorder.stopRecording()
+            val stopResult = try {
+                audioRecorder.stopRecording()
+            } finally {
+                // If cancellation skipped the IO body, stop never took ownership.
+                if (audioRecorder.ownsCapture) withContext(NonCancellable) { audioRecorder.cancelRecording() }
+                recorderCleanup = null
+            }
             ensureActive()
             if (!checkBinding(owner)) return@launch
             val stopIoMs = ((System.nanoTime() - stopIoStartNano) / 1_000_000L).coerceAtLeast(1L)
@@ -1576,6 +1593,7 @@ class VoiceController(
     }
 
     fun retryLastAudio() {
+        if (releasingRecorder) return
         val currPhase = host.stateFlow.value.voicePhase
         if (currPhase is VoicePhase.Recording || currPhase is VoicePhase.Processing) return
 
@@ -2347,12 +2365,7 @@ class VoiceController(
         if (recording) {
             micPressDownTimeMs = 0L
             abortActiveStreamingSession()
-            val recorder = runCatching { audioRecorderProvider() }.getOrNull()
-            if (recorder != null) {
-                recorderCleanup = host.scope.launch {
-                    recorder.cancelRecording()
-                }
-            }
+            cancelOwnedCapture()
         }
         if (host.stateFlow.value.liveWriteStatus != LiveWriteUiStatus.INACTIVE) {
             host.stateFlow.update { it.copy(liveWriteStatus = LiveWriteUiStatus.INACTIVE) }

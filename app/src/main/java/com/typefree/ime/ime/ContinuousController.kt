@@ -105,7 +105,7 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
                 }
             }
             ContinuousControl.START, ContinuousControl.RESUME -> {
-                if (Build.VERSION.SDK_INT < 31 || job?.isCompleted == false) return
+                if (Build.VERSION.SDK_INT < 31 || job?.isCompleted == false || host.voiceController.releasingRecorder) return
                 if (control == ContinuousControl.START) {
                     connection = host.currentInputConnection() ?: return
                     val selected = state.effectiveSelectedText
