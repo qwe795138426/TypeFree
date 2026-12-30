@@ -32,6 +32,60 @@ class RimeDeployIdempotencyAndStateSyncTest {
     }
 
     @Test
+    fun deletedAndEmptyGeneratedPatchesStayUserOwned() = withMigrationDirs { shared, user ->
+        val t9 = shared.resolve("t9.custom.yaml")
+        val default = shared.resolve("default.custom.yaml")
+        shared.resolve("extra.gram").writeText("synthetic")
+        fun deploy() = RimeDataManager(shared, user, TrackingStubRimeClient()).also {
+            assertTrue(it.deployDefaultSync(InputScheme.RIME_T9_PINYIN) is RimeDeploymentState.Ready)
+        }
+        deploy()
+        val receipts = listOf(t9, default).associate { file ->
+            assertTrue(file.length() > 0L)
+            val receipt = user.resolve(".r6-patches/${file.name}.sha256")
+            receipt to RimeDataManager.computeFileSha256(file)
+        }
+        receipts.forEach { (file, digest) -> assertEquals(digest, file.readText()) }
+        assertTrue(t9.delete())
+        default.writeText("")
+        repeat(2) {
+            val dm = deploy()
+            assertFalse(t9.exists())
+            assertTrue(default.isFile)
+            assertEquals(0L, default.length())
+            dm.syncGrammarPatches(null)
+            dm.syncGrammarPatches("extra")
+            assertFalse(t9.exists())
+            receipts.forEach { (file, digest) -> assertEquals(digest, file.readText()) }
+        }
+    }
+
+    @Test
+    fun managerRemovalAllowsRegenerationAndSchemeChanges() = withMigrationDirs { shared, user ->
+        val dm = RimeDataManager(shared, user, TrackingStubRimeClient())
+        val t9 = shared.resolve("t9.custom.yaml")
+        val receipt = user.resolve(".r6-patches/t9.custom.yaml.sha256")
+        val default = shared.resolve("default.custom.yaml")
+        shared.resolve("extra.gram").writeText("synthetic")
+        assertTrue(dm.deployDefaultSync(InputScheme.RIME_T9_PINYIN) is RimeDeploymentState.Ready)
+        assertTrue(t9.readText().contains("language: extra"))
+        assertTrue(dm.syncGrammarPatches(null))
+        assertFalse(t9.exists())
+        assertFalse(receipt.exists())
+        shared.resolve("other.gram").writeText("synthetic")
+        assertTrue(dm.syncGrammarPatches("other"))
+        assertTrue(t9.readText().contains("language: other"))
+        assertEquals(RimeDataManager.computeFileSha256(t9), receipt.readText())
+        for (scheme in listOf(InputScheme.RIME_PINYIN, InputScheme.RIME_T9_PINYIN)) {
+            assertTrue(dm.deployDefaultSync(scheme) is RimeDeploymentState.Ready)
+            assertEquals(scheme.rimeSchemaId, default.readLines().first { "- schema:" in it }.substringAfter("schema: "))
+        }
+        assertTrue(dm.restoreDefaultRimeDataSync() is RimeDeploymentState.Ready)
+        assertTrue(default.length() > 0L)
+        assertFalse(receipt.exists())
+    }
+
+    @Test
     fun cleanT9DeployAndRepairKeepBuiltInGrammarSeparate() = withMigrationDirs { shared, user ->
         val dm = RimeDataManager(shared, user, TrackingStubRimeClient())
         val source = checkNotNull(resolveMainRimeAssetsDir())

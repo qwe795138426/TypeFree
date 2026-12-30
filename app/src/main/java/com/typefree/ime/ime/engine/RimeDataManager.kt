@@ -308,12 +308,21 @@ class RimeDataManager(
         }
     }
 
+    private fun patchReceipt(target: File) = File(userDir, ".r6-patches/${target.name}.sha256")
+
+    private fun forgetRemovedPatch(target: File) {
+        val receipt = patchReceipt(target)
+        check(!receipt.exists() || receipt.delete()) { "Cannot remove patch receipt: ${target.name}" }
+    }
+
     // Never claim a custom patch just because its first line came from our generator.
     // Adopt legacy content only on an exact match. Keep receipts outside the shared export tree.
     private fun syncGeneratedPatch(target: File, desired: String?): Boolean {
         if (target.parentFile != sharedDir) return desired != null && writeTextIfChanged(target, desired)
-        val receipt = File(userDir, ".r6-patches/${target.name}.sha256")
-        if (target.isFile && target.length() > 0L) {
+        val receipt = patchReceipt(target)
+        // A retained receipt distinguishes a user deletion from first generation. Empty is an edit.
+        if (!target.exists() && receipt.isFile) return false
+        if (target.isFile) {
             val digest = computeFileSha256(target)
             if (desired != null && target.readText() == desired) {
                 writeTextIfChanged(receipt, digest)
@@ -324,7 +333,7 @@ class RimeDataManager(
         if (desired == null) {
             if (!target.isFile) return false
             check(target.delete()) { "Cannot remove generated patch: ${target.name}" }
-            receipt.delete()
+            forgetRemovedPatch(target)
             return true
         }
         val changed = writeTextIfChanged(target, desired)
@@ -2058,7 +2067,7 @@ class RimeDataManager(
         val builtinSet = BUILTIN_ASSET_FILES.toSet()
         sharedDir.listFiles().orEmpty().forEach { f ->
             if (f.isFile && f.name !in builtinSet) {
-                f.delete()
+                if (f.delete() && f.name.endsWith(".custom.yaml")) forgetRemovedPatch(f)
             }
         }
         val cnDictsDir = File(sharedDir, "cn_dicts")
