@@ -27,9 +27,11 @@ class VoiceSemanticsTest {
     private fun intent(vararg ops: Map<String, String>) = gson.toJson(ops)
     private fun draft(speech: String, scope: String = "turn") = intent(op("draft", speech, "scope" to scope))
 
-    private class Provider(vararg scripted: String) {
+    private class Provider(vararg scripted: String, mode: com.typefree.core.offline.OfflineMode = com.typefree.core.offline.OfflineMode.OFF) {
         val requests = mutableListOf<Pair<String, String>>()
         private val settings = AppSettings(pipelineMode = PipelineMode.DUAL_STAGE,
+            offlineConfig = com.typefree.ime.data.OfflineModelConfig(mode = mode),
+            sttConfig = com.typefree.ime.data.SttConfig(apiKey = ""),
             llmConfig = LlmConfig(enabled = true, baseUrl = "https://voice.invalid/v1", apiKey = "synthetic", model = "fake"))
         private val engine = AiPipelineEngine(httpClient = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -66,6 +68,43 @@ class VoiceSemanticsTest {
             assertTrue(api.requests.last().second.contains(PromptBuilder.CONTINUOUS_DRAFT))
             assertTrue(api.requests.last().second.contains(line))
             assertFalse(api.requests.toString().contains("前缀"))
+        }
+    }
+
+    @Test fun conditionsPoliteQuestionsAndQuotedTitlesUseTextOnlyHybridRequests() = runBlocking {
+        for ((speech, output) in listOf(
+            "帮我写一份通知，如果下雨就改到室内" to "通知：如遇下雨，活动改到室内。",
+            "能帮我拟一份通知吗？" to "通知：请各位留意【待补】。",
+            "能帮我写一份标题叫“雨天安排”的通知吗？" to "雨天安排\n时间：【待补】"
+        )) {
+            val api = Provider(draft(speech), output, mode = com.typefree.core.offline.OfflineMode.HYBRID)
+            val e = FakeEditor()
+            assertTrue(api.say(DictationTurn(CorrectionTarget(e.cursor, "")), e, speech))
+            assertEquals(2, api.requests.size)
+            assertEquals(VoiceSemantics.SYSTEM, api.requests.first().first)
+            assertEquals(speech, JsonParser.parseString(api.requests.first().second).asJsonObject["speech"].asString)
+            assertTrue(api.requests.last().second.contains(PromptBuilder.CONTINUOUS_DRAFT))
+            assertTrue(api.requests.last().second.contains(speech))
+            assertEquals("前缀🙂$output", e.text)
+            assertEquals(1, e.commits)
+        }
+    }
+
+    @Test fun ordinaryQuestionsAreClassifiedButExplicitQuotesAreLiteral() = runBlocking {
+        for (speech in listOf("如果下雨就改到室内吗？", "通知要怎么写？", "她说能帮我拟一份通知吗？")) {
+            val api = Provider(intent(op("text", speech)))
+            val e = FakeEditor()
+            assertTrue(api.say(DictationTurn(CorrectionTarget(e.cursor, "")), e, speech))
+            assertEquals(1, api.requests.size)
+            assertEquals(speech, JsonParser.parseString(api.requests.single().second).asJsonObject["speech"].asString)
+            assertEquals("前缀🙂$speech", e.text)
+        }
+        for (speech in listOf("他说：帮我写一份通知，如果下雨就改到室内", "“能帮我拟一份通知吗？”")) {
+            val e = FakeEditor()
+            val api = Provider()
+            assertTrue(api.say(DictationTurn(CorrectionTarget(e.cursor, "")), e, speech))
+            assertTrue(api.requests.isEmpty())
+            assertEquals("前缀🙂$speech", e.text)
         }
     }
 

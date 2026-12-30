@@ -1733,7 +1733,7 @@ class AiPipelineEngine(
         val route = plan.text
         if (route is TextRoute.Local) {
             return@withContext executeLocalSlmPrompt(
-                modelId = route.modelId, taskName = AiTask.SPEAK_TO_EDIT.name,
+                modelId = route.modelId, taskName = AiTask.TEXT_TRANSFORM.name,
                 prompt = LocalPromptPair(system, user, maxTokens = 1024),
                 temperature = 0f, priority = PRIORITY_EDIT_WRITE, incognito = true
             ).getOrThrow().text
@@ -2310,11 +2310,8 @@ class AiPipelineEngine(
     ): Result<PipelineExecutionResult> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
         try {
-            val task = if (!explicitInstruction.isNullOrBlank()) {
-                AiTask.SPEAK_TO_EDIT
-            } else {
-                AiTask.TEXT_TRANSFORM
-            }
+            // Text is already available. Instructions choose a prompt, not an ASR dependency.
+            val task = AiTask.TEXT_TRANSFORM
             val plan = resolveRoutePlanEnsuringLocalService(task = task, settings = settings)
             val planText = plan.text
             if (planText is TextRoute.Blocked &&
@@ -2327,14 +2324,15 @@ class AiPipelineEngine(
 
             if (planText is TextRoute.Local) {
                 val topDict = extractTopDictionaryTerms(settings)
-                val prompt = when (task) {
-                    AiTask.SPEAK_TO_EDIT -> LocalPromptTemplates.buildSpeakToEditPrompt(
+                val prompt = if (!explicitInstruction.isNullOrBlank()) {
+                    LocalPromptTemplates.buildSpeakToEditPrompt(
                         selectedText = rawOrSelectedText,
                         voiceInstruction = explicitInstruction.orEmpty(),
                         dictionaryTerms = topDict,
                         toneHint = activeStyle.name
                     )
-                    else -> LocalPromptTemplates.buildDictatePrompt(
+                } else {
+                    LocalPromptTemplates.buildDictatePrompt(
                         rawTranscript = rawOrSelectedText,
                         dictionaryTerms = topDict,
                         toneHint = activeStyle.name
