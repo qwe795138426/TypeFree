@@ -475,7 +475,7 @@ class V350PureHelpWriteAndAskAiTest {
             onExternalCommitToEngine = { fail("No editor commit expected") },
             onResetComposing = {}
         )
-        fun assertNotWritten() {
+        fun assertNotWritten(expectedFeedback: String) {
             val state = host.stateFlow.value
             assertEquals(KeyboardTabMode.VOICE, state.tabMode)
             assertEquals(VoiceSubPanel.ASK_AI_CARD, state.voiceSubPanel)
@@ -483,14 +483,23 @@ class V350PureHelpWriteAndAskAiTest {
             assertEquals(card.askAiAnswer, state.askAiAnswer)
             assertTrue(host.undoSnapshots.isEmpty())
             assertTrue(host.committedTexts.isEmpty())
-            assertTrue(host.toasts.last().contains("未确认替换"))
+            assertTrue(host.toasts.last().contains(expectedFeedback))
         }
-        controller.dismissAskAiAndClearEditor()
-        assertNotWritten()
-        host.toasts.clear()
-        controller.commitAskAiAnswerToEditor()
-        assertNotWritten()
-        host.dispose()
+        val originalLanguage = host.repository.settings.value.appLanguage
+        try {
+            for ((language, feedback) in listOf("zh-CN" to "未确认替换", "en" to "Replacement not confirmed")) {
+                host.repository.updateSettings { it.copy(appLanguage = language) }
+                host.toasts.clear()
+                controller.dismissAskAiAndClearEditor()
+                assertNotWritten(feedback)
+                host.toasts.clear()
+                controller.commitAskAiAnswerToEditor()
+                assertNotWritten(feedback)
+            }
+        } finally {
+            host.repository.updateSettings { it.copy(appLanguage = originalLanguage) }
+            host.dispose()
+        }
     }
 
     @Test

@@ -230,8 +230,7 @@ fun KeyboardScreen(
                     uiState.tabMode == KeyboardTabMode.VOICE && resolvedSubPanel == VoiceSubPanel.ASK_AI_CARD ->
                         AskAiCardPanel(uiState = uiState, onAction = onAction)
 
-                    uiState.tabMode == KeyboardTabMode.VOICE &&
-                        resolvedSubPanel == VoiceSubPanel.HELP_ME_WRITE -> {
+                    uiState.tabMode == KeyboardTabMode.VOICE && resolvedSubPanel == VoiceSubPanel.HELP_ME_WRITE -> {
                         HelpMeWritePanel(
                             uiState = uiState,
                             settings = settings,
