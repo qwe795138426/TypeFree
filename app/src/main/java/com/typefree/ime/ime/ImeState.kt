@@ -36,7 +36,8 @@ sealed interface VoicePhase {
         val message: String,
         val canRetryAudio: Boolean,
         val needsApiSetup: Boolean,
-        val needsMicPermission: Boolean
+        val needsMicPermission: Boolean,
+        val recoveryText: String = ""
     ) : VoicePhase
 
     data class SuccessToast(

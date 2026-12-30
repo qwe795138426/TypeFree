@@ -211,6 +211,8 @@ class LiftModeAndLiveWriteDedupTest {
             return true
         }
 
+        override fun getTextAfterCursor(n: Int) = buffer.substring(cursor, minOf(cursor + n, buffer.length))
+
         override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence =
             buffer.substring((cursor - n).coerceAtLeast(0), cursor)
     }

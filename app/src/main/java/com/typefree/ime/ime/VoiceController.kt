@@ -1126,15 +1126,14 @@ class VoiceController(
                 composer.cancelSession(rollbackWrittenText = true)
                 activeComposer = null
             } else {
-                val needsPolish = !StreamingComposer.isSmartDirectDictation(
-                    settings = settings,
-                    intentMode = resolvedIntent,
-                    routePlan = finishRoutePlan
-                )
-                composer.onRecordingFinished(
-                    finalRawTranscript = preTranscribedText.orEmpty(),
-                    needsPolishing = needsPolish
-                )
+                // Flush the raw tail now, but leave the one final (including SMART formatting)
+                // to the already-running pipeline. This does not request another model call.
+                val flush = composer.onRecordingFinished(preTranscribedText.orEmpty(), needsPolishing = true)
+                if (flush?.failure != null) {
+                    activeComposer = null
+                    reportDraftFailure(flush, wavFile)
+                    return
+                }
             }
         }
 
@@ -1216,13 +1215,17 @@ class VoiceController(
                 val activeComp = activeComposer
                 activeComposer = null
                 if (activeComp != null) {
-                    finalizeLiveWriteOutput(
+                    val failure = finalizeLiveWriteOutput(
                         composer = activeComp,
                         finalText = finalOutput,
                         rawTranscript = exec.rawTranscript,
                         latencyMs = displayLatencyMs,
                         textBeforeHint = surroundingContext
                     )
+                    if (failure != null) {
+                        reportDraftFailure(failure, wavFile)
+                        return
+                    }
                 } else {
                     if (resolvedIntent == VoiceIntentMode.HELP_ME_WRITE && snapshot.currentEditorText.isNotBlank()) {
                         if (!replaceFullEditorTextSafely(
@@ -1615,13 +1618,32 @@ class VoiceController(
         }
     }
 
+    internal fun reportDraftFailure(outcome: ComposerFinalizeOutcome, wavFile: File) {
+        val message = when (outcome.failure) {
+            DraftFailure.ORIGINAL_VERIFIED -> "未能替换，已核对原文仍在"
+            DraftFailure.RESTORED -> "替换失败，已恢复原文"
+            else -> "无法确认写入结果，请核对输入框"
+        }
+        val state = host.stateFlow.value
+        val privateField = state.isIncognitoMode || host.repository.settings.value.manualIncognitoMode ||
+            ImeLogic.isPasswordEditorInputType(state.currentInputType)
+        if (privateField) runCatching { wavFile.delete() }
+        activeVoiceSessionSid = ""
+        host.clearAutoLearnBaseline()
+        host.stateFlow.update {
+            it.copy(voicePhase = VoicePhase.Error(message, false, false, false,
+                recoveryText = if (!privateField && outcome.failure == DraftFailure.UNVERIFIED) outcome.rawWrittenText else ""),
+                liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "")
+        }
+    }
+
     private fun finalizeLiveWriteOutput(
         composer: StreamingComposer,
         finalText: String,
         rawTranscript: String,
         latencyMs: Long,
         textBeforeHint: String = ""
-    ) {
+    ): ComposerFinalizeOutcome? {
         val microCfg = host.repository.settings.value.safeMicroTypography()
         val formattedFinalText = if (microCfg.hasAnyActiveRule) {
             com.typefree.core.ai.MicroTypographyFormatter.format(
@@ -1633,25 +1655,8 @@ class VoiceController(
         } else {
             finalText
         }
-        val outcome = if (composer.state == StreamingComposer.State.Done &&
-            formattedFinalText == composer.writtenRawText
-        ) {
-            ComposerFinalizeOutcome(
-                appliedToEditor = true,
-                wasFrozen = composer.wasFrozenDuringSession,
-                rawWrittenText = composer.writtenRawText,
-                finalCommittedText = formattedFinalText,
-                undoSnapshot = ImeLogic.createUndoSnapshot(
-                    committedText = formattedFinalText,
-                    replacedSelection = ""
-                )
-            )
-        } else {
-            composer.applyPolishedResult(
-                polishedText = formattedFinalText,
-                fullRawTranscript = rawTranscript
-            )
-        }
+        val outcome = composer.applyPolishedResult(formattedFinalText, rawTranscript)
+        if (outcome.failure != null) return outcome
 
         val fullBufferAfterCommit = host.readFullEditorTextSafely().ifBlank { outcome.finalCommittedText }
         host.onDictationCommittedForAutoLearn(fullBufferAfterCommit)
@@ -1678,6 +1683,7 @@ class VoiceController(
             )
         }
         scheduleToastReset()
+        return null
     }
 
     fun commitPipelineOutput(
@@ -2317,6 +2323,10 @@ class VoiceController(
     }
 
     fun stopRecordingOnTabSwitchOrWindowHidden() {
+        host.stateFlow.update { state ->
+            val error = state.voicePhase as? VoicePhase.Error
+            if (error?.recoveryText.isNullOrEmpty()) state else state.copy(voicePhase = VoicePhase.Idle)
+        }
         handsFreeSilenceJob?.cancel()
         handsFreeSilenceJob = null
         activeComposer?.cancelSession(rollbackWrittenText = false)

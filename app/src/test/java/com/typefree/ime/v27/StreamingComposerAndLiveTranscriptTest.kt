@@ -7,6 +7,7 @@ import com.typefree.ime.data.SttConfig
 import com.typefree.ime.data.SttProtocol
 import com.typefree.ime.data.VoiceIntentMode
 import com.typefree.ime.ime.ComposerEditorBridge
+import com.typefree.ime.ime.DraftFailure
 import com.typefree.ime.ime.FinalDelivery
 import com.typefree.ime.ime.consumeUtterances
 import com.typefree.ime.ime.ImeLogic
@@ -101,7 +102,14 @@ class StreamingComposerAndLiveTranscriptTest {
             return true
         }
 
+        var rejectCommits = 0
+        var afterRejection: () -> Unit = {}
         override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean {
+            if (rejectCommits > 0) {
+                rejectCommits--
+                afterRejection()
+                return false
+            }
             val str = text.toString()
             callLog += "commitText($str,$newCursorPosition)"
             val replaceStart: Int
@@ -160,6 +168,8 @@ class StreamingComposerAndLiveTranscriptTest {
             return true
         }
 
+        override fun getTextAfterCursor(n: Int) = buffer.substring(cursor, minOf(cursor + n, buffer.length))
+
         override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence {
             val start = (cursor - n.coerceAtLeast(0)).coerceAtLeast(0)
             return buffer.substring(start, cursor)
@@ -169,6 +179,73 @@ class StreamingComposerAndLiveTranscriptTest {
     // =========================================================================
     // 1. StreamingComposer Tests
     // =========================================================================
+
+    @Test fun verifiedGapRestoresOriginalOnceOrReturnsRecoverableRawWithoutFalseSuccess() {
+        for (failures in listOf(1, 2)) {
+            val e = FakeEditorBridge("前缀尾部", 2)
+            val composer = StreamingComposer(e)
+            composer.startSession(e.cursor)
+            composer.onTranscriptUpdate(LiveTranscript("小黎🙂三点到", "", 1))
+            composer.onRecordingFinished(needsPolishing = true)
+            e.rejectCommits = failures
+            val result = composer.applyPolishedResult("小黎🙂三点到。")
+            assertTrue(e.callLog.any { it.startsWith("deleteSurroundingText") })
+            assertFalse(result.appliedToEditor)
+            assertNull(result.undoSnapshot)
+            assertEquals("小黎🙂三点到", result.rawWrittenText)
+            assertEquals(if (failures == 1) DraftFailure.RESTORED else DraftFailure.UNVERIFIED, result.failure)
+            assertEquals(if (failures == 1) "小黎🙂三点到" else "", result.finalCommittedText)
+            assertEquals("前缀" + result.finalCommittedText + "尾部", e.text)
+            val before = e.callLog.size
+            assertFalse(composer.applyPolishedResult("迟到").appliedToEditor)
+            assertEquals(before, e.callLog.size)
+            assertEquals(0, e.batchDepth)
+        }
+    }
+
+    @Test fun changedGapOrCancelledSessionNeverGetsAnAutomaticRepair() {
+        val e = FakeEditorBridge("前后", 1)
+        val composer = StreamingComposer(e)
+        composer.startSession(e.cursor)
+        composer.onTranscriptUpdate(LiveTranscript("原稿", "", 1))
+        composer.onRecordingFinished(needsPolishing = true)
+        e.rejectCommits = 1
+        e.afterRejection = { e.buffer.insert(e.cursor, "外部修改") }
+        val result = composer.applyPolishedResult("润色稿")
+        assertEquals(DraftFailure.UNVERIFIED, result.failure)
+        assertEquals("前外部修改后", e.text)
+        composer.startSession(e.cursor)
+        composer.cancelSession()
+        assertFalse(composer.applyPolishedResult("迟到").appliedToEditor)
+        assertEquals("前外部修改后", e.text)
+    }
+
+    @Test fun replacementThatLandsDespiteFalseAckIsNotDuplicatedOrRestored() {
+        val e = FakeEditorBridge("前后", 1)
+        val composer = StreamingComposer(e)
+        composer.startSession(e.cursor)
+        composer.onTranscriptUpdate(LiveTranscript("原稿", "", 1))
+        composer.onRecordingFinished(needsPolishing = true)
+        e.rejectCommits = 1
+        e.afterRejection = { e.buffer.insert(e.cursor, "成稿"); e.cursor += 2 }
+        val result = composer.applyPolishedResult("成稿")
+        assertTrue(result.appliedToEditor)
+        assertEquals("前成稿后", e.text)
+        assertEquals(0, e.batchDepth)
+    }
+
+    @Test fun failedFinalRevisionRestoresOnlyTheRemovedSuffix() {
+        val e = FakeEditorBridge("备注：")
+        val composer = StreamingComposer(e)
+        composer.startSession(e.cursor)
+        composer.onTranscriptUpdate(LiveTranscript("上午两点", "", 1))
+        e.rejectCommits = 1
+        val result = composer.onRecordingFinished("上午三点", needsPolishing = true)!!
+        assertEquals(DraftFailure.RESTORED, result.failure)
+        assertEquals("备注：上午两点", e.text)
+        assertFalse(composer.applyPolishedResult("上午三点。").appliedToEditor)
+        assertEquals("备注：上午两点", e.text)
+    }
 
     @Test fun independentRecordingsAndIntentionalRepeatsSurvivePolishing() {
         val editor = FakeEditorBridge()
