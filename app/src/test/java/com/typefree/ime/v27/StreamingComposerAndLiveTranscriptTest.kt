@@ -7,6 +7,8 @@ import com.typefree.ime.data.SttConfig
 import com.typefree.ime.data.SttProtocol
 import com.typefree.ime.data.VoiceIntentMode
 import com.typefree.ime.ime.ComposerEditorBridge
+import com.typefree.ime.ime.FinalDelivery
+import com.typefree.ime.ime.consumeUtterances
 import com.typefree.ime.ime.ImeLogic
 import com.typefree.ime.ime.LiveWriteUiStatus
 import com.typefree.ime.ime.StreamingComposer
@@ -22,6 +24,7 @@ import com.typefree.ime.network.asr.StreamingAsrSession
 import com.typefree.ime.network.asr.VolcengineSaucAsrClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -143,7 +146,9 @@ class StreamingComposerAndLiveTranscriptTest {
             return true
         }
 
+        var ignoreAllDeletes = false
         override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            if (ignoreAllDeletes) return true
             callLog += "deleteSurroundingText($beforeLength,$afterLength)"
             val delBeforeStart = (cursor - beforeLength.coerceAtLeast(0)).coerceAtLeast(0)
             val delAfterEnd = (cursor + afterLength.coerceAtLeast(0)).coerceAtMost(buffer.length)
@@ -164,6 +169,116 @@ class StreamingComposerAndLiveTranscriptTest {
     // =========================================================================
     // 1. StreamingComposer Tests
     // =========================================================================
+
+    @Test fun independentRecordingsAndIntentionalRepeatsSurvivePolishing() {
+        val editor = FakeEditorBridge()
+        val composer = StreamingComposer(editor)
+        for (word in listOf("甲", "乙", "乙")) {
+            composer.startSession(editor.cursor)
+            assertEquals("", composer.writtenRawText)
+            composer.onTranscriptUpdate(LiveTranscript(word, "", 1))
+            composer.onRecordingFinished(word, needsPolishing = true)
+            composer.applyPolishedResult(word, word)
+        }
+        assertEquals("甲乙乙", editor.text)
+    }
+
+    @Test fun unacknowledgedDeletionMustNotAppendPolishOrReplayIt() {
+        val editor = FakeEditorBridge("前文")
+        val composer = StreamingComposer(editor)
+        composer.startSession(editor.cursor)
+        composer.onTranscriptUpdate(LiveTranscript("打开demo", "", 1))
+        composer.onRecordingFinished("打开demo", needsPolishing = true)
+        editor.ignoreAllDeletes = true
+        val outcome = composer.applyPolishedResult("打开 Demo。", "打开demo")
+        assertEquals("前文打开demo", editor.text)
+        assertFalse(outcome.appliedToEditor)
+    }
+
+    @Test fun finalSpacingRevisionWithIgnoredDeleteDoesNotAppendAgain() {
+        val editor = FakeEditorBridge("备注：")
+        val composer = StreamingComposer(editor)
+        composer.startSession(editor.cursor)
+        composer.onTranscriptUpdate(LiveTranscript("打开demo", "", 1))
+        editor.ignoreAllDeletes = true
+        composer.onRecordingFinished("打开 Demo 的设置", needsPolishing = false)
+        assertEquals("备注：打开demo", editor.text)
+    }
+
+    @Test fun cumulativeSnapshotsReplaceTheSameStreamOnly() {
+        val editor = FakeEditorBridge()
+        val composer = StreamingComposer(editor)
+        composer.startSession(0)
+        composer.onTranscriptUpdate(LiveTranscript("甲", "", 1))
+        composer.onTranscriptUpdate(LiveTranscript("甲乙", "", 2))
+        composer.onTranscriptUpdate(LiveTranscript("甲乙", "", 3))
+        composer.onRecordingFinished("甲乙", needsPolishing = false)
+        assertEquals("甲乙", editor.text)
+        composer.startSession(editor.cursor)
+        composer.onTranscriptUpdate(LiveTranscript("甲乙", "", 1))
+        assertEquals("甲乙甲乙", editor.text)
+    }
+
+    @Test fun continuousDeliveryUsesProviderContractNotTextOverlap() = runBlocking {
+        suspend fun receive(cumulative: Boolean, vararg finals: String): List<String> {
+            val frames = kotlinx.coroutines.channels.Channel<ByteArray>(finals.size)
+            finals.indices.forEach { frames.trySend(byteArrayOf(it.toByte())) }
+            frames.close()
+            val output = mutableListOf<String>()
+            val delivery = if (cumulative) FinalDelivery.CUMULATIVE else FinalDelivery.INDEPENDENT
+            consumeUtterances(frames, { finals[it.first().toInt()] }, delivery) { output += it }
+            return output
+        }
+        assertEquals(listOf("甲", "乙"), receive(true, "甲", "甲", "甲乙"))
+        assertEquals(listOf("甲", "乙"), receive(false, "甲", "乙"))
+        assertEquals(listOf("甲", "甲乙"), receive(false, "甲", "甲乙"))
+        assertEquals(listOf("甲", "甲"), receive(true, "甲", "甲甲"))
+        assertEquals(listOf("甲", "甲"), receive(false, "甲", "甲"))
+        assertEquals(listOf("乙"), receive(true, "乙")) // stopped, then fresh consumer
+        assertTrue(runCatching { receive(true, "甲", "丙") }.isFailure)
+    }
+
+    @Test fun resetRetiresDelegateAndRejectsItsLatePartialAndFinal() = runBlocking {
+        class Fake : StreamingAsrSession {
+            override val partialText = MutableStateFlow("")
+            override val transcript = MutableStateFlow(LiveTranscript())
+            val tail = kotlinx.coroutines.CompletableDeferred<String>()
+            override fun sendPcmFrame(pcm16Le: ByteArray) = Unit
+            override suspend fun finishAndAwaitFinal(timeoutMs: Long) = Result.success(tail.await())
+            override fun cancel() = Unit
+        }
+        val delegates = mutableListOf<Fake>()
+        val stream = RotatingStreamingAsrSession({ Fake().also { delegates += it } }, SessionDurationLimit(10_000))
+        delegates[0].transcript.value = LiveTranscript("旧", "草稿", 1)
+        assertEquals("旧草稿", stream.transcript.value.fullText)
+        val old = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { stream.finishAndAwaitFinal() }
+        stream.resetPrefix()
+        delegates[0].transcript.value = LiveTranscript("迟到", "旧", 2)
+        delegates[0].tail.complete("迟到")
+        assertTrue(old.await().isFailure)
+        assertEquals("", stream.partialText.value)
+        delegates[1].transcript.value = LiveTranscript("新", "", 1)
+        delegates[1].tail.complete("新")
+        assertEquals("新", stream.finishAndAwaitFinal().getOrThrow())
+        assertTrue(stream.finishAndAwaitFinal().isFailure)
+        assertEquals("新", stream.partialText.value)
+    }
+
+    @Test fun cancelledRotatingSessionCannotPublishDelayedFinal() = runBlocking {
+        val delayed = kotlinx.coroutines.CompletableDeferred<String>()
+        val fake = object : StreamingAsrSession {
+            override val partialText = MutableStateFlow("")
+            override fun sendPcmFrame(pcm16Le: ByteArray) = Unit
+            override suspend fun finishAndAwaitFinal(timeoutMs: Long) = Result.success(delayed.await())
+            override fun cancel() = Unit // deliberate non-cooperative transport
+        }
+        val rotating = RotatingStreamingAsrSession({ fake }, SessionDurationLimit(10_000))
+        val final = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { rotating.finishAndAwaitFinal() }
+        rotating.cancel()
+        delayed.complete("旧会话")
+        assertTrue(final.await().isFailure)
+        assertEquals("", rotating.transcript.value.fullText)
+    }
 
     @Test
     fun `StreamingComposer replaces interim in-place and commits finalized clauses`() {

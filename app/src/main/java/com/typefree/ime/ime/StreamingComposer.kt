@@ -459,15 +459,15 @@ class StreamingComposer(
                     val bufferTail = editorBridge.getTextBeforeCursor(currentFull.length, 0)?.toString()
                     if (bufferTail == currentFull) {
                         val commonLen = currentFull.commonPrefixWith(targetRaw).length
-                        val deleteLen = currentFull.length - commonLen
-                        if (deleteLen > 0) {
-                            editorBridge.deleteSurroundingText(deleteLen, 0)
+                        val suffix = currentFull.substring(commonLen)
+                        val retained = currentFull.take(commonLen)
+                        if (suffix.isEmpty() || removeConfirmedDraft(suffix, retained)) {
+                            val appendTail = targetRaw.substring(commonLen)
+                            if (appendTail.isNotEmpty()) editorBridge.commitText(appendTail, 1)
+                            committedFinalText = targetRaw
+                        } else {
+                            committedFinalText = currentFull
                         }
-                        val appendTail = targetRaw.substring(commonLen)
-                        if (appendTail.isNotEmpty()) {
-                            editorBridge.commitText(appendTail, 1)
-                        }
-                        committedFinalText = targetRaw
                     } else {
                         // Buffer no longer matches what we wrote: keep the editor untouched and
                         // track what is physically there so polish verification stays truthful.
@@ -618,42 +618,29 @@ class StreamingComposer(
         // Verify that the text immediately before the cursor still matches `writtenText`
         // (whitespace-tolerant: streaming drafts may carry spaces the host or ASR later normalized).
         val replaceLength = if (cursorMovedDuringPolish) -1 else resolveDraftReplaceLength(writtenText)
-        val verified = replaceLength > 0
-        val editorDraftSnapshot = if (verified) {
-            editorBridge.getTextBeforeCursor(replaceLength, 0)?.toString()
-        } else {
-            null
-        }
-
-        if (!verified) {
-            // Verification failed: user edited or moved cursor -> NEVER overwrite!
+        fun unchanged(): ComposerFinalizeOutcome {
             state = State.Done
-            return ComposerFinalizeOutcome(
-                appliedToEditor = false,
-                wasFrozen = false,
-                rawWrittenText = writtenText,
-                finalCommittedText = writtenText,
-                undoSnapshot = null
-            )
+            return ComposerFinalizeOutcome(false, false, writtenText, writtenText, null)
         }
-
-        isInBatchEdit = true
-        editorBridge.beginBatchEdit()
-        try {
-            // Delete-then-commit relative to the verified cursor is honored by far more host editors
-            // (e.g. mobile QQ) than setComposingRegion, which some hosts acknowledge but silently ignore,
-            // causing the polished text to be appended after the raw draft ("重复两遍").
-            editorBridge.finishComposingText()
-            editorBridge.deleteSurroundingText(replaceLength, 0)
-            editorBridge.commitText(polishedText, 1)
-        } finally {
-            editorBridge.endBatchEdit()
-            isInBatchEdit = false
+        if (replaceLength <= 0) return unchanged()
+        val rawDraft = editorBridge.getTextBeforeCursor(replaceLength, 0)?.toString() ?: return unchanged()
+        if (rawDraft.length != replaceLength || rawDraft.filterNot { it.isWhitespace() } != writtenText.filterNot { it.isWhitespace() }) {
+            return unchanged()
         }
-        repairDuplicatedDraftIfHostIgnoredDeletion(
-            rawDraft = editorDraftSnapshot ?: writtenText,
-            polished = polishedText
-        )
+        // An identical final already occupies this turn's range. A second identical utterance
+        // belongs to the user; the suffix raw + polished is NOT evidence of a failed deletion.
+        if (rawDraft != polishedText) {
+            isInBatchEdit = true
+            editorBridge.beginBatchEdit()
+            try {
+                editorBridge.finishComposingText()
+                if (!removeConfirmedDraft(rawDraft)) return unchanged()
+                if (!editorBridge.commitText(polishedText, 1)) return unchanged()
+            } finally {
+                editorBridge.endBatchEdit()
+                isInBatchEdit = false
+            }
+        }
 
         state = State.Done
         val undo = UndoSnapshot(
@@ -699,24 +686,23 @@ class StreamingComposer(
         return -1
     }
 
-    /**
-     * Post-write safety net: if the host ignored the deletion and the buffer now ends with
-     * `rawDraft + polished`, remove both and commit the polished text exactly once.
-     */
-    private fun repairDuplicatedDraftIfHostIgnoredDeletion(rawDraft: String, polished: String) {
-        if (rawDraft.isEmpty() || polished.isEmpty()) return
-        val duplicated = rawDraft + polished
-        val tail = editorBridge.getTextBeforeCursor(duplicated.length, 0)?.toString() ?: return
-        if (tail != duplicated) return
-        isInBatchEdit = true
-        editorBridge.beginBatchEdit()
-        try {
-            editorBridge.deleteSurroundingText(duplicated.length, 0)
-            editorBridge.commitText(polished, 1)
-        } finally {
-            editorBridge.endBatchEdit()
-            isInBatchEdit = false
+    /** Observe the transition BEFORE committing anything. Retry a no-op only when the exact
+     * previous window is still visible and cannot also be the post-delete window. */
+    private fun removeConfirmedDraft(raw: String, retained: String = ""): Boolean {
+        val prefix = anchorPrefix + retained
+        val before = prefix + raw
+        if (anchor > anchorPrefix.length && before.endsWith(prefix)) return false
+        fun window() = editorBridge.getTextBeforeCursor(before.length, 0)?.toString()
+        if (window() != before) return false
+        repeat(2) {
+            if (!editorBridge.deleteSurroundingText(raw.length, 0)) return false
+            val observed = window() ?: return false
+            if (observed != before) {
+                return if (anchor <= anchorPrefix.length) observed == prefix
+                else observed.endsWith(prefix)
+            }
         }
+        return false
     }
 
     /**
