@@ -50,6 +50,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import com.typefree.ime.ime.expression.SymbolShelf
+import com.typefree.ime.ime.ImeLogic
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -94,6 +99,8 @@ fun ExpressionSymbolPanelHost(
     ExpressionSymbolPanel(
         activeTab = uiState.activeExpressionTab,
         recentEmojis = settings.recentEmojis,
+        chinese = uiState.isFlypyChineseMode,
+        privateMode = uiState.isIncognitoMode || settings.manualIncognitoMode || ImeLogic.isPasswordEditorInputType(uiState.currentInputType),
         skinTonePrefs = settings.emojiSkinTonePrefs,
         onSelectTab = { onAction(ImeUiAction.SelectExpressionTab(it)) },
         onCommitEmoji = { glyph, baseGlyph ->
@@ -124,6 +131,8 @@ fun ExpressionSymbolPanelHost(
 @Composable
 fun ExpressionSymbolPanel(
     activeTab: ExpressionTab,
+    chinese: Boolean = true,
+    privateMode: Boolean = false,
     recentEmojis: List<String>,
     skinTonePrefs: Map<String, String>,
     onSelectTab: (ExpressionTab) -> Unit,
@@ -142,6 +151,8 @@ fun ExpressionSymbolPanel(
     if (activeTab == ExpressionTab.SYMBOL) {
         StandaloneSymbolPanel(
             onCommitSymbol = onCommitSymbol,
+            chinese = chinese,
+            privateMode = privateMode,
             onBackspace = onBackspace,
             onClose = onClose
         )
@@ -684,13 +695,13 @@ fun ExpressionSymbolPanel(
 }
 
 /**
- * Dedicated standalone categorized Symbol Panel (split cleanly from Emoji/Kaomoji):
- * - Clean top header (`符号` + active category count chip + repeating `[⌫]` + `[✕]`)
- * - Tactile 6-column keycap grid with subtle emerald indicator dot on auto-centering pairs
- * - Full bottom thumb row dedicated exclusively to `[返回]` + sleek horizontal Symbol Category rail.
+ * Stable category grids. Recent selections are snapshotted on entry so repeated taps stay put.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StandaloneSymbolPanel(
+    chinese: Boolean,
+    privateMode: Boolean,
     onCommitSymbol: (SymbolItem) -> Unit,
     onBackspace: () -> Unit,
     onClose: () -> Unit
@@ -700,9 +711,31 @@ private fun StandaloneSymbolPanel(
     val appLang = LocalAppLanguage.current
     val feedback = LocalKeyFeedbackTrigger.current
     val view = LocalView.current
-    var activeSymbolCat by remember { mutableStateOf(SymbolCategory.COMMON_CN) }
-    val symbols = ExpressionCatalog.SYMBOLS_BY_CATEGORY[activeSymbolCat].orEmpty()
+    val prefs = remember(view.context) { view.context.getSharedPreferences("symbol_shelf", 0) }
+    var favorites by remember(prefs) { mutableStateOf(SymbolShelf.decode(prefs.getString("favorites", null).orEmpty())) }
+    val initial = if (chinese) SymbolCategory.COMMON_CN.name else SymbolCategory.COMMON_EN.name
+    var section by remember(initial, privateMode) { mutableStateOf(initial) }
+    val categories = buildList {
+        add(SymbolCategory.COMMON_CN.name to tr("中文", "CN", "中文"))
+        add(SymbolCategory.COMMON_EN.name to tr("英文", "EN", "英文"))
+        if (!privateMode) add("recent" to tr("最近", "Recent", "最近"))
+        add("favorites" to tr("收藏", "Saved", "收藏"))
+        add("code" to tr("编程", "Code", "程式"))
+        SymbolCategory.entries.filterNot { it == SymbolCategory.COMMON_CN || it == SymbolCategory.COMMON_EN }.forEach {
+            add(it.name to ExpressionCatalog.symbolCategoryLabel(it, appLang))
+        }
+    }
+    var recent by remember(section, privateMode) { mutableStateOf(if (privateMode) emptyList() else SymbolShelf.recent) }
+    val symbols = when (section) {
+        "favorites" -> favorites
+        "recent" -> recent
+        "code" -> SymbolShelf.code
+        else -> ExpressionCatalog.SYMBOLS_BY_CATEGORY[SymbolCategory.valueOf(section)].orEmpty()
+    }
+    val gridState = androidx.compose.runtime.key(section) { rememberLazyGridState() }
     val cellCorner = 8.dp
+    val saveLabel = tr("收藏", "Save", "收藏")
+    val removeLabel = tr("取消收藏", "Unsave", "取消收藏")
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -728,22 +761,12 @@ private fun StandaloneSymbolPanel(
                     maxLines = 1,
                     style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(palette.panelAccentSolid.copy(alpha = if (palette.isDark) 0.20f else 0.12f))
-                        .border(0.7.dp, palette.panelAccentSolid.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "${ExpressionCatalog.symbolCategoryLabel(activeSymbolCat, appLang)} · ${symbols.size}",
-                        color = palette.panelAccent,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-                    )
+                if (section == "recent" && recent.isNotEmpty()) {
+                    Text(tr("清空最近", "Clear recent", "清空最近"), color = palette.panelAccent,
+                        modifier = Modifier.clickable { SymbolShelf.clear(); recent = emptyList() }.padding(6.dp), fontSize = 12.sp)
+                } else if (!privateMode) {
+                    Text(if (section == "favorites") tr("长按移除", "Hold to remove", "長按移除")
+                        else tr("长按收藏", "Hold to save", "長按收藏"), color = palette.keyTextMuted, fontSize = 12.sp)
                 }
             }
 
@@ -779,9 +802,15 @@ private fun StandaloneSymbolPanel(
             }
         }
 
-        // 2. Tactile 6-column Symbol Grid
-        LazyVerticalGrid(
+        if (symbols.isEmpty()) {
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text(if (section == "recent") tr("还没有最近使用的符号", "No recent symbols", "還沒有最近使用的符號")
+                    else tr("长按其他分类中的符号即可收藏", "Hold a symbol in another tab to save it", "長按其他分類中的符號即可收藏"),
+                    color = palette.keyTextMuted, fontSize = 13.sp)
+            }
+        } else LazyVerticalGrid(
             columns = GridCells.Fixed(6),
+            state = gridState,
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f),
@@ -791,10 +820,16 @@ private fun StandaloneSymbolPanel(
         ) {
             items(
                 items = symbols,
-                key = { "${activeSymbolCat.name}_${it.display}_${it.commitText}" }
+                key = { "${section}_${it.display}_${it.commitText}" }
             ) { sym ->
                 val interaction = remember { MutableInteractionSource() }
                 val pressed by interaction.collectIsPressedAsState()
+                val saved = sym in favorites
+                val spoken = when {
+                    sym.isPaired -> tr("成对插入", "Insert pair", "成對插入") + " " + sym.display
+                    sym.display == "\u3000" -> tr("全角空格", "Full-width space", "全形空白")
+                    else -> sym.display
+                }
                 val cellShape = RoundedCornerShape(cellCorner)
                 Box(
                     modifier = Modifier
@@ -805,40 +840,42 @@ private fun StandaloneSymbolPanel(
                             scaleY = s
                         }
                         .clip(cellShape)
-                        .background(if (pressed) palette.capsuleSelectedBg else palette.keyCapBg, cellShape)
-                        .border(
-                            width = 0.8.dp,
-                            color = if (pressed) palette.panelAccentSolid.copy(alpha = 0.65f) else palette.keyBorder.copy(alpha = 0.82f),
-                            shape = cellShape
-                        )
-                        .clickable(
+                        .semantics { contentDescription = spoken }
+                        .combinedClickable(
                             interactionSource = interaction,
-                            indication = null
-                        ) {
-                            feedback.onTouchFeedback(
-                                HapticTier.ALPHA_KEY,
-                                view,
-                                KeySoundType.STANDARD,
-                                true
-                            )
-                            onCommitSymbol(sym)
-                        },
+                            indication = null,
+                            onLongClickLabel = if (saved) removeLabel else saveLabel,
+                            onLongClick = if (privateMode) null else ({
+                                feedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, view, KeySoundType.NONE, false)
+                                favorites = SymbolShelf.toggle(favorites, sym)
+                                prefs.edit().putString("favorites", SymbolShelf.encode(favorites)).apply()
+                            }),
+                            onClick = {
+                                feedback.onTouchFeedback(HapticTier.ALPHA_KEY, view, KeySoundType.STANDARD, true)
+                                if (!privateMode) SymbolShelf.record(sym)
+                                onCommitSymbol(sym)
+                            }
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = sym.display,
+                        text = when {
+                            sym.isPaired -> "${sym.pairedOpen}│${sym.pairedClose}"
+                            sym.display == "\u3000" -> tr("全角", "FW", "全形")
+                            else -> sym.display
+                        },
                         color = palette.keyTextPrimary,
-                        fontSize = if (sym.display.length >= 3) 13.sp else 16.sp,
+                        fontSize = if (sym.display.length >= 3) 13.sp else if (sym.isPaired) 15.sp else 19.sp,
                         fontWeight = FontWeight.Normal,
                         maxLines = 1,
                         style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
                     )
-                    if (sym.isPaired) {
+                    if (saved) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
                                 .padding(top = 4.dp, end = 4.dp)
-                                .size(3.5.dp)
+                                .size(5.dp)
                                 .clip(CircleShape)
                                 .background(palette.panelAccentSolid.copy(alpha = 0.78f))
                         )
@@ -883,31 +920,29 @@ private fun StandaloneSymbolPanel(
                     .weight(1f)
                     .fillMaxHeight()
                     .clip(RoundedCornerShape(10.dp))
-                    .background(palette.capsuleTrackBg)
-                    .border(0.8.dp, palette.keyBorder, RoundedCornerShape(10.dp))
                     .horizontalScroll(rememberScrollState())
                     .padding(horizontal = 3.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                SymbolCategory.entries.forEach { cat ->
-                    val selected = activeSymbolCat == cat
+                categories.forEach { (cat, title) ->
+                    val selected = section == cat
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(7.5.dp))
-                            .background(if (selected) palette.primaryMicSolid else Color.Transparent)
+                            .background(if (selected) palette.capsuleSelectedBg else Color.Transparent)
                             .clickable {
                                 feedback.onTouchFeedback(HapticTier.CANDIDATE_TAP, view, KeySoundType.NONE, false)
-                                activeSymbolCat = cat
+                                section = cat
                             }
                             .padding(horizontal = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = ExpressionCatalog.symbolCategoryLabel(cat, appLang),
-                            color = if (selected) palette.onPrimaryMic else palette.keyTextMuted,
-                            fontSize = 11.5.sp,
+                            text = title,
+                            color = if (selected) palette.panelAccent else palette.keyTextMuted,
+                            fontSize = 13.sp,
                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Clip,

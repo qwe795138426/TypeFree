@@ -335,7 +335,8 @@ class TypeFreeKeyCoordinator(
     private var extraUserWordPrefixes: Set<String> = emptySet()
     private var extraUserWordStrictPrefixes: Set<String> = emptySet()
     private var tempUserWordsByCode: Map<String, List<String>> = emptyMap()
-    private var tempUserWordPrefixes: Set<String> = emptySet()
+    // Each strict prefix has an unblocked continuation; true means one is a single character.
+    private var tempUserWordStrictPrefixes: Map<String, Boolean> = emptyMap()
     var userEnglishLexiconStore: UserEnglishLexiconStore? = null
         private set
     private var shadowRuleState: ShadowDictManager.ShadowRuleState =
@@ -382,7 +383,8 @@ class TypeFreeKeyCoordinator(
         incognitoProvider: () -> Boolean
     ) {
         snippetClipboardReader = clipboardReader
-        snippetIncognitoProvider = incognitoProvider
+        snippetIncognitoProvider = { runCatching(incognitoProvider).getOrDefault(true) }
+        quoteGuideMode.incognitoProvider = snippetIncognitoProvider
     }
 
     fun setNaturalContinuationEnabled(enabled: Boolean) {
@@ -448,25 +450,36 @@ class TypeFreeKeyCoordinator(
 
     fun updateTempUserWordsByCode(wordsByCode: Map<String, List<String>>) {
         tempUserWordsByCode = wordsByCode
-        if (wordsByCode.isEmpty()) {
-            tempUserWordPrefixes = emptySet()
+        rebuildTempWordPrefixes()
+    }
+
+    private fun rebuildTempWordPrefixes() {
+        if (tempUserWordsByCode.isEmpty()) {
+            tempUserWordStrictPrefixes = emptyMap()
             return
         }
-        val prefixes = HashSet<String>(wordsByCode.size * 2)
-        for ((code, words) in wordsByCode) {
-            if (code.isNotEmpty() && words.isNotEmpty()) {
-                for (len in 1..code.length) {
-                    prefixes.add(code.substring(0, len))
-                }
+        val prefixes = HashMap<String, Boolean>(tempUserWordsByCode.size * 2)
+        val blocked = shadowRuleState.blockedWords
+        for ((code, words) in tempUserWordsByCode) {
+            if (code.length < 2 || words.none { it !in blocked }) continue
+            val hasSingle = words.any { it !in blocked && Utf8Safety.isSingleCharacter(it) }
+            for (len in 1 until code.length) {
+                val prefix = code.substring(0, len)
+                prefixes[prefix] = hasSingle || prefixes[prefix] == true
             }
         }
-        tempUserWordPrefixes = prefixes
+        tempUserWordStrictPrefixes = prefixes
+    }
+
+    private fun hasLongerTempWord(codePrefix: String): Boolean {
+        val hasSingle = tempUserWordStrictPrefixes[codePrefix] ?: return false
+        return !singleCharMode || hasSingle
     }
 
     private fun hasKotlinCodePrefix(codePrefix: String): Boolean {
         if (codePrefix.isEmpty()) return false
         if (codePrefix in extraUserWordPrefixes) return true
-        if (codePrefix in tempUserWordPrefixes) return true
+        if (hasLongerTempWord(codePrefix) || !tempUserWordsByCode[codePrefix].isNullOrEmpty()) return true
         if (inlineSnippetCandidatesEnabled && codePrefix in slashSnippetCodePrefixes) return true
         if (contextTriggerManager?.hasRulesWithCodePrefix(codePrefix) == true) return true
         if (directCommandEngine.hasUserAlphaDirectPrefix(codePrefix, enabled = profile.directCommandsEnabled)) {
@@ -480,7 +493,7 @@ class TypeFreeKeyCoordinator(
 
     private fun hasStrictLongerKotlinCodePrefix(codePrefix: String): Boolean {
         if (codePrefix.isEmpty()) return false
-        if (codePrefix in extraUserWordStrictPrefixes) return true
+        if (codePrefix in extraUserWordStrictPrefixes || hasLongerTempWord(codePrefix)) return true
         if (inlineSnippetCandidatesEnabled && codePrefix in slashSnippetStrictPrefixes) return true
         for (pinnedCode in shadowRuleState.pinnedByCode.keys) {
             if (pinnedCode.length > codePrefix.length && pinnedCode.startsWith(codePrefix)) return true
@@ -556,7 +569,9 @@ class TypeFreeKeyCoordinator(
     }
 
     fun reloadShadowRules() {
+        val previousBlocked = shadowRuleState.blockedWords
         shadowRuleState = shadowDictManager?.loadRules() ?: ShadowDictManager.ShadowRuleState()
+        if (shadowRuleState.blockedWords != previousBlocked) rebuildTempWordPrefixes()
     }
 
     fun currentPinnedWordsForBuffer(): List<String> {
@@ -1019,11 +1034,18 @@ class TypeFreeKeyCoordinator(
         // Direct commands merge alongside librime candidates in buildCandidateSlots() so continuing to type
         // never breaks composition or drops keystrokes.
         val wasClearedInRime = rimeClearedByCoordinator || syntheticRimeCandidatesOverride != null
-        if (wasClearedInRime) {
+        // Replay commits are provisional: a Kotlin match for the full code supersedes them.
+        // Otherwise Rime's next frame describes only the suffix after these commits.
+        val replayCommits: List<CommitAction.PlainText> = if (wasClearedInRime) {
             rimePort.clearComposition()
-            for (c in rawBuffer) {
-                rimePort.sendChar(c)
+            buildList {
+                for (c in rawBuffer) {
+                    val text = rimePort.sendChar(c).autoCommittedText
+                    if (!text.isNullOrEmpty()) add(CommitAction.PlainText(text, fromRimeNative = true))
+                }
             }
+        } else {
+            emptyList()
         }
         rimeClearedByCoordinator = false
         syntheticRimeCandidatesOverride = null
@@ -1038,7 +1060,8 @@ class TypeFreeKeyCoordinator(
             } || lookupValidExtraUserWords(intendedNext).isNotEmpty()
 
         val frame = rimePort.sendChar(ch)
-        val rimeCommittedWholeCode = frame.rawInput.isEmpty() && !frame.autoCommittedText.isNullOrEmpty()
+        val rimeCommittedWholeCode = replayCommits.isEmpty() && frame.rawInput.isEmpty() &&
+            !frame.autoCommittedText.isNullOrEmpty()
 
         val shouldPreserve4CharReverseSplit = frame.autoCommittedText.isNullOrEmpty() &&
             frame.rawInput != intendedNext &&
@@ -1077,8 +1100,12 @@ class TypeFreeKeyCoordinator(
                 preedit = intendedNext,
                 candidates = emptyList()
             )
-        } else if (!frame.autoCommittedText.isNullOrEmpty()) {
-            val committed = frame.autoCommittedText
+        } else if (replayCommits.isNotEmpty() || !frame.autoCommittedText.isNullOrEmpty()) {
+            val commits = if (frame.autoCommittedText.isNullOrEmpty()) {
+                replayCommits
+            } else {
+                replayCommits + CommitAction.PlainText(frame.autoCommittedText, fromRimeNative = true)
+            }
             val directHitForIntended = if (!intendedNext.contains('`')) {
                 evaluateAlphaDirectWithSnippets(
                     code = intendedNext,
@@ -1091,14 +1118,14 @@ class TypeFreeKeyCoordinator(
             if (directHitForIntended.isNotEmpty() || contextMatchesForIntended.isNotEmpty()) {
                 rimePort.clearComposition()
                 rimeClearedByCoordinator = true
-                val syntheticCands = listOf(committed to "")
+                val syntheticCands = if (replayCommits.isNotEmpty()) emptyList() else listOf(commits.single().text to "")
                 syntheticRimeCandidatesOverride = syntheticCands
                 RimeDecodeFrame(
                     rawInput = intendedNext,
                     preedit = intendedNext,
                     candidates = syntheticCands
                 )
-            } else if (!singleCharMode || Utf8Safety.isSingleCharacter(committed)) {
+            } else if (!singleCharMode || commits.all { Utf8Safety.isSingleCharacter(it.text) }) {
                 rawBuffer = frame.rawInput
                 if (rawBuffer != "orq") orqDateOffsetDays = 0
                 activeSplit = null
@@ -1111,10 +1138,9 @@ class TypeFreeKeyCoordinator(
                 } else {
                     emptyList()
                 }
-                val commitAction = CommitAction.PlainText(committed, fromRimeNative = true)
+                val commitAction = commits.singleOrNull() ?: CommitAction.Composite(commits)
                 recordCommittedAction(
                     action = commitAction,
-                    fallbackText = committed,
                     nowMillis = nowMillis,
                     evaluatePostCommitTriggers = rawBuffer.isEmpty()
                 )
@@ -1426,7 +1452,7 @@ class TypeFreeKeyCoordinator(
             activeDirectCandidates = emptyList()
             syntheticRimeCandidatesOverride = null
             rimeClearedByCoordinator = false
-            val replayed = replayBufferIntoRime(nextBuf)
+            val replayed = replayBufferIntoRime(nextBuf, forBackspace = true)
             return finishBackspaceWithFrame(replayed, nowMillis)
         }
         if (rawBuffer == "orq") {
@@ -1450,7 +1476,7 @@ class TypeFreeKeyCoordinator(
                 val syntheticFrame = RimeDecodeFrame(rawInput = rawBuffer, preedit = rawBuffer)
                 return CoordinatorKeyOutcome.Consumed(snapshotUi(nowMillis, syntheticFrame))
             }
-            replayBufferIntoRime(nextBuf)
+            replayBufferIntoRime(nextBuf, forBackspace = true)
         } else {
             val backFrame = rimePort.sendBackspace()
             rawBuffer = backFrame.rawInput
@@ -1463,11 +1489,25 @@ class TypeFreeKeyCoordinator(
         return finishBackspaceWithFrame(frame, nowMillis)
     }
 
-    private fun replayBufferIntoRime(buf: String): RimeDecodeFrame {
+    private fun replayBufferIntoRime(buf: String, forBackspace: Boolean = false): RimeDecodeFrame {
         rimePort.clearComposition()
         var replayed = RimeDecodeFrame(rawInput = buf, preedit = buf)
-        for (c in buf) {
+        for ((index, c) in buf.withIndex()) {
             replayed = rimePort.sendChar(c)
+            val committed = replayed.autoCommittedText
+            if (forBackspace && !committed.isNullOrEmpty()) {
+                // Replay must not commit. Only a whole-buffer match is a candidate for this code;
+                // a push-topup prefix would leave Rime tracking just the suffix on the next edit.
+                val candidates = if (index == buf.lastIndex && replayed.rawInput.isEmpty()) {
+                    listOf(committed to "")
+                } else {
+                    emptyList()
+                }
+                rimePort.clearComposition()
+                rimeClearedByCoordinator = true
+                syntheticRimeCandidatesOverride = candidates
+                return RimeDecodeFrame(rawInput = buf, preedit = buf, candidates = candidates)
+            }
         }
         return replayed
     }

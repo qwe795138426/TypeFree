@@ -42,7 +42,7 @@ class V350PureHelpWriteAndAskAiTest {
         }
     }
 
-    private class FakeImeHost(
+    internal class FakeImeHost(
         override val aiEngine: AiPipelineEngine = AiPipelineEngine(),
         initialState: ImeUiState = ImeUiState(),
         var simulatedEditorText: String = ""
@@ -62,7 +62,8 @@ class V350PureHelpWriteAndAskAiTest {
         val undoSnapshots = mutableListOf<UndoSnapshot>()
         var clipboardCopiedText: String? = null
 
-        override fun currentInputConnection(): InputConnection? = null
+        var connection: InputConnection? = null
+        override fun currentInputConnection(): InputConnection? = connection
         override fun performKeyFeedback(strong: Boolean) {}
         override fun performHaptic(strong: Boolean) {}
         override fun showQuickActionToast(message: String) {
@@ -93,7 +94,8 @@ class V350PureHelpWriteAndAskAiTest {
             clipboardCopiedText = text
         }
         override fun archiveWavForHistory(wavFile: File, retention: HistoryRetention): File = wavFile
-        override fun getLastRecordingWavFile(): File = File("unused.wav")
+        var recording = File("unused.wav")
+        override fun getLastRecordingWavFile(): File = recording
         override fun hasRetryWavFile(): Boolean = false
 
         fun dispose() {
@@ -411,6 +413,7 @@ class V350PureHelpWriteAndAskAiTest {
                 askAiAnswer = "微服务是一种将单体应用拆分为多个独立服务、通过轻量通信协同的架构风格。"
             )
         ).apply {
+            connection = V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection("什么是微服务架构？")
             repository.updateSettings { it.copy(appLanguage = "zh-CN") }
         }
         val controller = VoiceController(
@@ -440,6 +443,7 @@ class V350PureHelpWriteAndAskAiTest {
             askAiQuery = "什么是微服务？",
             askAiAnswer = "服务拆分与轻量通信架构"
         )
+        host.connection = V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection("什么是微服务？")
         controller.commitAskAiAnswerToEditor()
         assertEquals(KeyboardTabMode.QWERTY, host.stateFlow.value.tabMode)
         assertEquals("服务拆分与轻量通信架构", host.stateFlow.value.currentEditorText)

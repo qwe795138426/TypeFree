@@ -56,7 +56,7 @@ data class KeyboardMetrics(
     val keyRowVerticalPad: Dp = DEFAULT_KEY_ROW_VPAD_DP.dp,
     val candidateFontScale: CandidateFontScale = CandidateFontScale.STANDARD,
     val candidateChipHeight: Dp = 29.dp,
-    val candidateFontSizeSp: Float = 15.5f,
+    val candidateFontSizeSp: Float = 18f,
     val fixedChromeDp: Int = FIXED_CHROME_DP,
     /** Cross-device viewport width scale normalized to Xiaomi 15 (`375.dp` = `1.0f`, clamped `0.92f..1.16f`, capped `1.12f` at `>= 600.dp`). */
     val widthScale: Float = 1.0f,
@@ -127,7 +127,7 @@ data class KeyboardMetrics(
 
         const val MIN_BOTTOM_LIFT_DP = 0
         const val MAX_BOTTOM_LIFT_DP = 64
-        const val DEFAULT_BOTTOM_LIFT_DP = 36
+        const val DEFAULT_BOTTOM_LIFT_DP = 12
 
         fun computeFloatingOverhangContentTopInset(
             baseContentTopInsets: Int,
@@ -456,9 +456,9 @@ data class KeyboardMetrics(
         }
 
         fun candidateFontSizeSpForScale(scale: CandidateFontScale): Float = when (scale) {
-            CandidateFontScale.STANDARD -> 15.5f
-            CandidateFontScale.LARGE -> 17.0f
-            CandidateFontScale.EXTRA_LARGE -> 19.5f
+            CandidateFontScale.STANDARD -> 18f
+            CandidateFontScale.LARGE -> 20f
+            CandidateFontScale.EXTRA_LARGE -> 22f
         }
 
         fun preeditFontSizeSpForScale(scale: CandidateFontScale): Float = when (scale) {
@@ -512,11 +512,7 @@ data class KeyboardMetrics(
             CandidateFontScale.EXTRA_LARGE -> FIXED_CHROME_EXTRA_LARGE_DP
         }
 
-        fun expandedGridFontSizeSpForScale(scale: CandidateFontScale): Float = when (scale) {
-            CandidateFontScale.STANDARD -> 15.0f
-            CandidateFontScale.LARGE -> 17.5f
-            CandidateFontScale.EXTRA_LARGE -> 20.0f
-        }
+        fun expandedGridFontSizeSpForScale(scale: CandidateFontScale): Float = candidateFontSizeSpForScale(scale)
 
         fun expandedGridRowHeightDpForScale(scale: CandidateFontScale): Int = when (scale) {
             CandidateFontScale.STANDARD -> 38
@@ -527,7 +523,7 @@ data class KeyboardMetrics(
         /**
          * Candidate count threshold (`candidates.size > threshold`) above which the right-side `[▾]`
          * expand grid button appears: lowered from `4` to `2` for `LARGE` / `EXTRA_LARGE` so wide
-         * 17.0sp / 19.5sp chips always expose `[▾]` even with 3–4 candidates.
+         * larger text still exposes `[▾]` even with 3–4 candidates.
          */
         fun expandButtonCandidateThreshold(scale: CandidateFontScale): Int = when (scale) {
             CandidateFontScale.STANDARD -> 4

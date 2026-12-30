@@ -4,8 +4,8 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -51,7 +51,9 @@ import androidx.compose.material3.SwitchColors
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -61,7 +63,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.BlendMode
@@ -82,7 +83,6 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.typefree.ime.ui.theme.LocalTypeFreeKeyboardPalette
 import com.typefree.ime.ui.theme.TypeFreeEmerald
 
 /**
@@ -184,14 +184,8 @@ fun RollingDigitCounter(
                         targetState = ch,
                         transitionSpec = {
                             val direction = if (rollingUp) 1 else -1
-                            val slideSpec = spring<IntOffset>(
-                                dampingRatio = 0.78f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
-                            val fadeSpec = spring<Float>(
-                                dampingRatio = 0.85f,
-                                stiffness = Spring.StiffnessMediumLow
-                            )
+                            val slideSpec = tween<IntOffset>(320, easing = FastOutSlowInEasing)
+                            val fadeSpec = tween<Float>(240)
                             val enter = slideInVertically(animationSpec = slideSpec) { height ->
                                 height * direction
                             } + fadeIn(animationSpec = fadeSpec)
@@ -234,9 +228,28 @@ private fun extractNumericMagnitude(text: String): Double {
     return if (text.contains('w', ignoreCase = true)) base * 10_000.0 else base
 }
 
-/**
- * Monochrome pill segmented control with a spring-driven sliding thumb indicator.
- */
+/** Animate only the new pane: the previous pane may own a recorder or a settings observer. */
+@Composable
+internal fun Modifier.tabContentMotion(tab: Int): Modifier {
+    val previous = remember { mutableIntStateOf(tab) }
+    val progress = remember(tab) { Animatable(if (previous.intValue == tab) 1f else 0f) }
+    LaunchedEffect(tab) {
+        previous.intValue = tab
+        if (progress.value < 1f) progress.animateTo(1f, tween(300, easing = FastOutSlowInEasing))
+    }
+    return graphicsLayer {
+        alpha = 0.45f + 0.55f * progress.value
+        translationY = 6.dp.toPx() * (1f - progress.value)
+    }
+}
+
+/** Short panel transitions stay independent of the input and gesture timers. */
+internal object PanelMotion {
+    val enter = expandVertically(tween(260), expandFrom = Alignment.Top) + fadeIn(tween(210))
+    val exit = shrinkVertically(tween(210), shrinkTowards = Alignment.Top) + fadeOut(tween(170))
+}
+
+/** Segmented selector with a non-bouncing indicator. */
 @Composable
 fun SpringSegmentedControl(
     options: List<String>,
@@ -248,59 +261,35 @@ fun SpringSegmentedControl(
     if (options.isEmpty()) return
 
     val safeSelected = selectedIndex.coerceIn(0, options.lastIndex)
-    val isDark = LocalTypeFreeKeyboardPalette.current.isDark
-    val trackPadding = if (compact) 2.5.dp else 3.dp
-    val controlHeight = if (compact) 32.dp else 40.dp
-    val trackColor = if (isDark) {
-        Color(0xFF14151B)
-    } else {
-        MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.92f)
-    }
-    val thumbColor = if (isDark) {
-        Color(0xFF2B2D37)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-    val borderColor = MaterialTheme.colorScheme.outline.copy(alpha = if (isDark) 0.5f else 0.45f)
-
+    val controlHeight = if (compact) 38.dp else 48.dp
+    val colors = MaterialTheme.colorScheme
+    val shape = MaterialTheme.shapes.small
     Box(
         modifier = modifier
             .height(controlHeight)
-            .clip(CircleShape)
-            .background(trackColor)
-            .border(0.5.dp, borderColor, CircleShape)
-            .padding(trackPadding)
+            .clip(shape)
+            .background(if (compact) colors.surfaceVariant else Color.Transparent)
+            .padding(if (compact) 3.dp else 0.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val segmentWidth = maxWidth / options.size
             val thumbOffset by animateDpAsState(
                 targetValue = segmentWidth * safeSelected,
-                animationSpec = spring(
-                    dampingRatio = 0.78f,
-                    stiffness = 420f
-                ),
-                label = "springSegmentThumbOffset"
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                label = "segmentOffset"
             )
-
-            Box(
-                modifier = Modifier
-                    .offset(x = thumbOffset)
-                    .width(segmentWidth)
-                    .fillMaxHeight()
-                    .shadow(
-                        elevation = if (isDark) 0.dp else 1.5.dp,
-                        shape = CircleShape,
-                        ambientColor = Color.Black.copy(alpha = 0.14f),
-                        spotColor = Color.Black.copy(alpha = 0.12f)
-                    )
-                    .clip(CircleShape)
-                    .background(thumbColor)
-                    .border(
-                        width = 0.5.dp,
-                        color = if (isDark) Color.White.copy(alpha = 0.08f) else borderColor.copy(alpha = 0.4f),
-                        shape = CircleShape
-                    )
-            )
+            if (compact) {
+                Box(
+                    Modifier.offset(x = thumbOffset).width(segmentWidth).fillMaxHeight()
+                        .background(colors.primaryContainer, shape)
+                )
+            } else {
+                Box(Modifier.align(Alignment.BottomStart).fillMaxWidth().height(1.dp).background(colors.outlineVariant))
+                Box(
+                    Modifier.align(Alignment.BottomStart).offset(x = thumbOffset + segmentWidth * 0.25f)
+                        .width(segmentWidth * 0.5f).height(3.dp).background(colors.secondary, shape)
+                )
+            }
 
             Row(
                 modifier = Modifier.fillMaxSize(),
@@ -310,11 +299,11 @@ fun SpringSegmentedControl(
                     val isSelected = index == safeSelected
                     val textColor by animateColorAsState(
                         targetValue = if (isSelected) {
-                            MaterialTheme.colorScheme.onSurface
+                            if (compact) colors.onPrimaryContainer else colors.secondary
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            colors.onSurfaceVariant
                         },
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        animationSpec = tween(240),
                         label = "segmentLabelColor_$index"
                     )
                     val interactionSource = remember { MutableInteractionSource() }
@@ -322,7 +311,7 @@ fun SpringSegmentedControl(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(CircleShape)
+                            .clip(shape)
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = null
@@ -349,19 +338,19 @@ fun SpringSegmentedControl(
 }
 
 /**
- * Tactile spring press scale bounce driven by an [InteractionSource].
+ * Immediate press with a softer, non-bouncing return.
  */
 @Composable
 fun Modifier.springPressScale(
-    pressedScale: Float = 0.965f,
+    pressedScale: Float = 0.985f,
     interactionSource: InteractionSource
 ): Modifier {
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
         targetValue = if (isPressed) pressedScale else 1f,
         animationSpec = spring(
-            dampingRatio = 0.65f,
-            stiffness = Spring.StiffnessMedium
+            dampingRatio = 1f,
+            stiffness = if (isPressed) 850f else 350f
         ),
         label = "springPressScale"
     )
@@ -420,30 +409,8 @@ fun SmoothDisclosure(
     AnimatedVisibility(
         visible = expanded,
         modifier = modifier.fillMaxWidth(),
-        enter = expandVertically(
-            animationSpec = tween(
-                durationMillis = 220,
-                easing = FastOutSlowInEasing
-            ),
-            clip = true
-        ) + fadeIn(
-            animationSpec = tween(
-                durationMillis = 180,
-                easing = FastOutSlowInEasing
-            )
-        ),
-        exit = shrinkVertically(
-            animationSpec = tween(
-                durationMillis = 180,
-                easing = FastOutSlowInEasing
-            ),
-            clip = true
-        ) + fadeOut(
-            animationSpec = tween(
-                durationMillis = 120,
-                easing = FastOutSlowInEasing
-            )
-        )
+        enter = expandVertically(tween(340), expandFrom = Alignment.Top) + fadeIn(tween(260)),
+        exit = shrinkVertically(tween(270), shrinkTowards = Alignment.Top) + fadeOut(tween(200))
     ) {
         content()
     }
@@ -471,7 +438,7 @@ fun MochiSelectCard(
         } else {
             MaterialTheme.colorScheme.surface
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = tween(240),
         label = "mochiSelectBg"
     )
     val borderColor by animateColorAsState(
@@ -480,13 +447,8 @@ fun MochiSelectCard(
         } else {
             MaterialTheme.colorScheme.outline.copy(alpha = 0.48f)
         },
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+        animationSpec = tween(240),
         label = "mochiSelectBorder"
-    )
-    val borderWidth by animateDpAsState(
-        targetValue = if (selected) 1.6.dp else 1.dp,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "mochiSelectBorderWidth"
     )
     val shape = remember(cornerRadius) { ContinuousRoundedCornerShape(cornerRadius) }
 
@@ -499,7 +461,7 @@ fun MochiSelectCard(
         shape = shape,
         color = containerColor,
         contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(borderWidth, borderColor)
+        border = if (selected) BorderStroke(1.dp, borderColor) else null
     ) {
         Column(
             modifier = Modifier
@@ -522,7 +484,7 @@ fun MochiSelectCard(
                 if (showCheckIndicator) {
                     val radioFill by animateColorAsState(
                         targetValue = if (selected) accentColor else Color.Transparent,
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        animationSpec = tween(240),
                         label = "mochiRadioFill"
                     )
                     val radioBorder by animateColorAsState(
@@ -531,7 +493,7 @@ fun MochiSelectCard(
                         } else {
                             MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
                         },
-                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
+                        animationSpec = tween(240),
                         label = "mochiRadioBorder"
                     )
                     Box(

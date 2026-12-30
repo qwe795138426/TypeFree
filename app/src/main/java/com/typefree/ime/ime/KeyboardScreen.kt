@@ -3,10 +3,7 @@ package com.typefree.ime.ime
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import com.typefree.ime.ui.components.PanelMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -53,7 +50,7 @@ import com.typefree.ime.ime.candidates.FloatingPreeditCapsule
 import com.typefree.ime.ime.candidates.PredictionCandidateBar
 import com.typefree.ime.ime.candidates.T9QuickPunctuationBar
 import com.typefree.ime.ime.chrome.AiInlinePromptTopBar
-import com.typefree.ime.ime.chrome.ErrorContextBanner
+import com.typefree.ime.ime.chrome.KeyboardVoiceError
 import com.typefree.ime.ime.chrome.InlineStyleSelectorStrip
 import com.typefree.ime.ime.chrome.TypeFreeTopBar
 import com.typefree.ime.ime.panels.ArcTranslateFullPanel
@@ -113,7 +110,7 @@ fun KeyboardScreen(
     onRetryLastAudio: () -> Unit = { onAction(ImeUiAction.RetryLastAudio) },
     onDismissError: () -> Unit = { onAction(ImeUiAction.DismissError) },
     onCommitText: (String) -> Unit = { onAction(ImeUiAction.CommitText(it)) },
-    onCommitQwertyChar: (String) -> Unit = { onAction(ImeUiAction.CommitQwertyChar(it)) },
+    onCommitQwertyChar: (String, Boolean) -> Unit = { key, next -> onAction(ImeUiAction.CommitQwertyChar(key, next)) },
     onCommaOrPeriodKey: (Boolean) -> Unit = { onAction(ImeUiAction.CommaOrPeriodKey(it)) },
     onToggleFlypyLanguageMode: () -> Unit = { onAction(ImeUiAction.ToggleFlypyLanguageMode) },
     onSelectFlypyCandidate: (Int) -> Unit = { onAction(ImeUiAction.SelectFlypyCandidate(it)) },
@@ -171,10 +168,11 @@ fun KeyboardScreen(
             uiState.activeInputScheme == InputScheme.RIME_CUSTOM ||
             uiState.codetableEnhancerActive
         )
-    val effectiveKeyGestureProfile = remember(settings.customKeyGesturesJson, uiState.isFlypyChineseMode, settings.qwertyShowNumberRow) {
+    val directSwipe = !settings.classicChineseSwipeUp && !settings.everydayChineseSwipeUp
+    val effectiveKeyGestureProfile = remember(settings.customKeyGesturesJson, uiState.isFlypyChineseMode, settings.classicChineseSwipeUp, directSwipe) {
         KeyGestureConfig.fromJson(
             json = settings.customKeyGesturesJson,
-            fallback = KeyGestureConfig.defaultProfile(uiState.isFlypyChineseMode, settings.qwertyShowNumberRow)
+            fallback = KeyGestureConfig.qwertyPreset(uiState.isFlypyChineseMode, settings.classicChineseSwipeUp, directSwipe)
         )
     }
     val effectiveT9KeyGestureProfile = remember(settings.customT9KeyGesturesJson) {
@@ -286,10 +284,21 @@ fun KeyboardScreen(
                             else -> Modifier
                         }
 
-                        // Fixed Top Bar Slot
+                        // Keep a denied mic request out of the first row of touch targets.
+                        val permissionError = (uiState.voicePhase as? VoicePhase.Error)
+                            ?.takeIf { it.needsMicPermission && baseIsActiveQwertyGrid }
                         Box(modifier = Modifier.fillMaxWidth().then(headerSidePadModifier)) {
                             when {
+                                permissionError != null && !uiState.isFlypyComposing -> KeyboardVoiceError(
+                                    permissionError, onRetryLastAudio, onAction, onOpenHostApp, onDismissError, inHeader = true
+                                )
                                 uiState.isFlypyComposing -> CandidateStrip(
+                                    flypyHints = FlypyHints.forEditor(uiState, settings),
+                                    onFlypyHint = { onAction(ImeUiAction.TryFlypyNeighbor(it)) },
+                                    cloudCandidate = uiState.cloudCandidate?.takeIf {
+                                        it.code == CloudPinyin.query(uiState, settings)
+                                    },
+                                    onCloudSelect = { onAction(ImeUiAction.SelectCloudCandidate(it)) },
                                     composingCode = uiState.flypyComposingCode,
                                     preeditDisplay = uiState.preeditDisplay,
                                     inputScheme = uiState.activeInputScheme,
@@ -432,7 +441,7 @@ fun KeyboardScreen(
                                 }
 
                                 uiState.tabMode == KeyboardTabMode.QWERTY -> {
-                                    val customSchemaName = remember(uiState.activeInputScheme, uiState.inputSessionToken) { runCatching { com.typefree.ime.TypeFreeApp.instance.rimeDataManager.readCustomSchemaName() }.getOrNull() }
+                                    val customSchemaName = if (uiState.activeInputScheme != InputScheme.RIME_CUSTOM) null else remember(uiState.activeInputScheme, uiState.inputSessionToken) { runCatching { com.typefree.ime.TypeFreeApp.instance.rimeDataManager.readCustomSchemaName() }.getOrNull() }
                                     val autoPopNineGrid = remember(uiState.currentInputType, settings.autoPopNineGridOnNumericField) {
                                         shouldAutoPopNineGridNumberPad(uiState.currentInputType, settings.autoPopNineGridOnNumericField)
                                     }
@@ -448,15 +457,15 @@ fun KeyboardScreen(
                                             spaceLongPressAction = settings.spaceLongPressAction,
                                             languageKeyAlignment = settings.languageKeyAlignment,
                                             onNumberLayerStateChanged = { isNum, isNine -> onAction(ImeUiAction.UpdateNumberLayerState(isNum, isNine)) },
-                                            autoPopNineGridNumberPad = autoPopNineGrid, externalNineGridOverride = uiState.externalNineGridOverride, leftRailSymbols = settings.resolvedT9LeftRailSymbols(), nineGridSideSymbols = settings.resolvedNineGridLeftRailSymbols()
+                                            autoPopNineGridNumberPad = autoPopNineGrid, externalNineGridOverride = uiState.externalNineGridOverride, leftRailSymbols = remember(settings.t9LeftRailSymbols) { settings.resolvedT9LeftRailSymbols() }, nineGridSideSymbols = remember(settings.nineGridLeftRailSymbols) { settings.resolvedNineGridLeftRailSymbols() }
                                         )
                                     } else BuiltInQwertyKeyboard(
                                         enterActionInfo = uiState.resolveEnterActionInfo(LocalAppLanguage.current != AppLang.EN),
                                         isFlypyChineseMode = uiState.isFlypyChineseMode,
-                                        flypyComposingCode = uiState.flypyComposingCode,
-                                        flypyCandidateCount = uiState.flypyCandidates.size,
+                                        hasComposingCode = uiState.flypyComposingCode.isNotEmpty(), semicolonPrefix = uiState.flypyComposingCode == ";",
+                                        flypyCandidateCount = uiState.flypyCandidates.size.coerceAtMost(3),
                                         commaPeriodQuickSelect = settings.flypyCommaPeriodQuickSelect,
-                                        onCommitChar = onCommitQwertyChar,
+                                        onCommitChar = { onCommitQwertyChar(it, false) }, onLetterTap = onCommitQwertyChar,
                                         onCommitSecondarySymbol = { onAction(ImeUiAction.CommitSecondarySymbol(it)) },
                                         onInsertPairedSymbol = onInsertPairedSymbol,
                                         onCommaOrPeriodKey = onCommaOrPeriodKey,
@@ -490,6 +499,7 @@ fun KeyboardScreen(
                                         isInPlaceVoiceActive = uiState.tabMode == KeyboardTabMode.QWERTY && uiState.voicePhase is VoicePhase.Recording,
                                         onHoldStartInPlaceVoice = { onAction(ImeUiAction.HoldStartInPlaceVoice) },
                                         onHoldReleaseInPlaceVoice = { onAction(ImeUiAction.HoldReleaseInPlaceVoice) },
+                                        onCancelInPlaceVoice = { onAction(ImeUiAction.CancelHeldVoice) },
                                         onSwipeUpPeriodSlash = { onAction(ImeUiAction.SwipeUpPeriodSlash) },
                                         onOpenExpressionPanel = { onAction(ImeUiAction.OpenExpressionPanel(it)) },
                                         languageKeyAlignment = settings.languageKeyAlignment,
@@ -498,7 +508,7 @@ fun KeyboardScreen(
                                         onPreferredNineGridChanged = { onAction(ImeUiAction.SelectPreferredNineGrid(it)) },
                                         onNumberLayerStateChanged = { isNum, isNine -> onAction(ImeUiAction.UpdateNumberLayerState(isNum, isNine)) },
                                         externalNineGridOverride = uiState.externalNineGridOverride,
-                                        spaceLeftSymbol = settings.resolvedSpaceLeftSymbol(uiState.isFlypyChineseMode), spaceRightSymbol = settings.resolvedSpaceRightSymbol(uiState.isFlypyChineseMode), nineGridSideSymbols = settings.resolvedNineGridLeftRailSymbols()
+                                        spaceLeftSymbol = settings.resolvedSpaceLeftSymbol(uiState.isFlypyChineseMode), spaceRightSymbol = settings.resolvedSpaceRightSymbol(uiState.isFlypyChineseMode), nineGridSideSymbols = remember(settings.nineGridLeftRailSymbols) { settings.resolvedNineGridLeftRailSymbols() }
                                     )
 
                                     if (
@@ -509,6 +519,7 @@ fun KeyboardScreen(
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxSize()
+                                                .keyboardReveal(Unit)
                                                 .padding(horizontal = 5.dp, vertical = 3.dp)
                                         ) {
                                             CandidateGridOverlay(
@@ -562,8 +573,8 @@ fun KeyboardScreen(
                             ) {
                                 AnimatedVisibility(
                                     visible = uiState.isStylePickerExpanded && !uiState.isFlypyComposing && !uiState.isToolPanelOpen,
-                                    enter = fadeIn(tween(130)) + expandVertically(tween(150)),
-                                    exit = fadeOut(tween(110)) + shrinkVertically(tween(130))
+                                    enter = PanelMotion.enter,
+                                    exit = PanelMotion.exit
                                 ) {
                                     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.keyboardCanvas.copy(alpha = 0.96f)).border(1.dp, palette.keyBorder, RoundedCornerShape(14.dp)).padding(horizontal = 6.dp, vertical = 4.dp)) {
                                         InlineStyleSelectorStrip(
@@ -574,12 +585,8 @@ fun KeyboardScreen(
                                 }
 
                                 val errorPhase = uiState.voicePhase as? VoicePhase.Error
-                                if (errorPhase != null && !uiState.isFlypyComposing && !uiState.isToolPanelOpen) {
-                                    ErrorContextBanner(
-                                        error = errorPhase, onRetry = onRetryLastAudio,
-                                        onOpenApiSetup = { onAction(ImeUiAction.OpenHostApp(AppDestinations.TAB_VOICE_AI, AppDestinations.SUBTAB_VOICE_API)) },
-                                        onOpenPermissionSetup = { onOpenHostApp(AppDestinations.TAB_HOME) }, onDismiss = onDismissError
-                                    )
+                                if (errorPhase != null && permissionError == null && !uiState.isFlypyComposing && !uiState.isToolPanelOpen) {
+                                    KeyboardVoiceError(errorPhase, onRetryLastAudio, onAction, onOpenHostApp, onDismissError)
                                 }
                             }
                         }

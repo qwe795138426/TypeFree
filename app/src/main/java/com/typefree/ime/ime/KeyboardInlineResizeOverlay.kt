@@ -106,7 +106,7 @@ internal object InlineResizeMath {
     }
 
     /**
-     * Returns `true` when dragging crosses or lands on a default detent (`1.08f` / `36dp`) or
+     * Returns `true` when dragging crosses or lands on a default detent (`1.08f` / `12dp`) or
      * reaches either bound (`0.85f` / `1.25f` / `0dp` / `64dp`).
      */
     fun shouldTriggerDetentHaptic(

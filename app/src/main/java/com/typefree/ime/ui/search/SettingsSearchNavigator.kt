@@ -3,19 +3,15 @@ package com.typefree.ime.ui.search
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.keyframes
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.compose.material3.IconButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
@@ -27,7 +23,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.drawWithContent
@@ -60,6 +55,10 @@ enum class SettingAnchorId {
     KB_FUZZY_PINYIN,
     KB_SPACE_LONG_PRESS,
     KB_LANGUAGE_KEY_ALIGNMENT,
+    KB_CONTEXT_PUNCT,
+    KB_CLOUD_FULL,
+    KB_CLOUD_FLYPY,
+    KB_POPUP_PREVIEW,
     KB_DEFAULT_CHINESE,
     KB_DYNAMIC_FREQUENCY,
     KB_PREDICTION,
@@ -159,6 +158,8 @@ enum class SettingsSearchOverlay {
 object SettingsExpandSectionIds {
     const val KB_FUZZY_MATRIX = "kb_fuzzy_matrix"
     const val KB_ADVANCED_TUNING = "kb_advanced_tuning"
+    const val KB_KEY_DETAILS = "kb_key_details"
+    const val KB_ASSISTANCE = "kb_assistance"
 
     const val KB_GESTURE_26 = "kb_gesture_26"
     const val KB_GESTURE_T9 = "kb_gesture_t9"
@@ -312,24 +313,13 @@ fun SettingsSearchIconButton(
     modifier: Modifier = Modifier
 ) {
     val controller = LocalSettingsSearchController.current ?: return
-    Surface(
-        onClick = { controller.open() },
-        modifier = modifier.size(36.dp),
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.78f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.36f))
-    ) {
-        Box(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Default.Search,
-                contentDescription = tr("搜索设置", "Search Settings", "搜尋設定"),
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(18.dp)
-            )
-        }
+    IconButton(onClick = { controller.open() }, modifier = modifier) {
+        Icon(
+            imageVector = Icons.Default.Search,
+            contentDescription = tr("搜索设置", "Search Settings", "搜尋設定"),
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp)
+        )
     }
 }
 

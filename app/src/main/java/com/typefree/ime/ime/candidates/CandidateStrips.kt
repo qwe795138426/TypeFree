@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -52,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.typefree.ime.data.CandidateFontScale
 import com.typefree.ime.data.InputScheme
+import com.typefree.ime.ime.FlypyHint
 import com.typefree.ime.ime.HapticTier
 import com.typefree.ime.ime.ImeLogic
 import com.typefree.ime.ime.KeySoundType
@@ -64,17 +67,14 @@ import com.typefree.ime.ui.components.TypeFreeIcons
 import com.typefree.ime.ui.theme.LocalTypeFreeKeyboardPalette
 import com.typefree.ime.ui.theme.TypeFreeRose
 
-/**
- * Re-entrancy and layout-sync guard for non-lazy candidate scroll containers
- * ([CandidateGridOverlay] `verticalScroll` + `FlowRow`, and [CandidateStrip] `horizontalScroll`).
- *
- * Ensures at most one `onRequestMoreCandidates()` call per loaded candidate count, waits for
- * Compose layout (`withFrameNanos`) to update `scrollState.maxValue` before deciding whether to
- * load another batch, and resets whenever the composing code changes or the candidate list shrinks.
- */
+/** Deduplicate requests while either candidate layout is measuring a new batch. */
 internal object CandidatePaginationGuard {
     const val GRID_BOTTOM_TRIGGER_PX = 80
     const val STRIP_END_TRIGGER_PX = 48
+
+    // #1 is fixed. Compose #2..#9 as one row (about one phone viewport), then lazy individual items.
+    const val FIRST_LAZY_INDEX = 9
+    fun stripItemCount(count: Int): Int = if (count <= 0) 0 else 1 + (count - FIRST_LAZY_INDEX).coerceAtLeast(0)
 
     data class PaginationState(
         val lastRequestedCandidateCount: Int = -1,
@@ -113,6 +113,9 @@ internal object CandidatePaginationGuard {
         if (scrollMaxValue <= 0 || scrollMaxValue == Int.MAX_VALUE) return false
         return scrollValue >= scrollMaxValue - thresholdPx
     }
+    fun isLazyStripNearEnd(total: Int, expected: Int, last: Int, overflow: Int, scrollable: Boolean): Boolean =
+        total > 0 && total == expected && scrollable && last == total - 1 && overflow <= STRIP_END_TRIGGER_PX
+
 
     fun shouldRequestMore(
         state: PaginationState,
@@ -261,12 +264,11 @@ fun PredictionCandidateBar(
                 if (word.isNotBlank()) {
                     Box(
                         modifier = Modifier
-                            .height(metrics.candidateChipHeight)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(palette.keyCapBg)
-                            .border(1.dp, palette.keyBorder, RoundedCornerShape(8.dp))
+                            .fillMaxHeight()
+                            .widthIn(min = 40.dp)
+                            .clip(RoundedCornerShape(6.dp))
                             .clickable { onSelectEnglishSuggestion?.invoke(word) }
-                            .padding(horizontal = 9.dp),
+                            .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
@@ -292,12 +294,11 @@ fun PredictionCandidateBar(
                 }
                 Box(
                     modifier = Modifier
-                        .height(metrics.candidateChipHeight)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.keyCapBg)
-                        .border(1.dp, palette.keyBorder, RoundedCornerShape(8.dp))
+                        .fillMaxHeight()
+                        .widthIn(min = 40.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable { onSelectPrediction(idx) }
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -328,12 +329,11 @@ fun PredictionCandidateBar(
                 }
                 Box(
                     modifier = Modifier
-                        .height(metrics.candidateChipHeight)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(palette.keyCapBg)
-                        .border(1.dp, palette.keyBorder, RoundedCornerShape(8.dp))
+                        .fillMaxHeight()
+                        .widthIn(min = 40.dp)
+                        .clip(RoundedCornerShape(6.dp))
                         .clickable { onSelectPrediction(idx) }
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -426,11 +426,10 @@ fun FloatingPreeditCapsule(
     Row(
         modifier = Modifier
             .height(metrics.preeditCapsuleHeight)
-            .shadow(elevation = 2.dp, shape = pillShape, clip = false)
+            .shadow(elevation = 1.dp, shape = pillShape, clip = false)
             .clip(pillShape)
             .background(palette.keyCapBg)
-            .border(1.dp, palette.keyBorder, pillShape)
-            .padding(horizontal = 9.5.dp),
+            .padding(horizontal = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
@@ -485,64 +484,68 @@ fun CandidateStrip(
     orqDateOffsetDays: Int = 0,
     onStepOrqDate: ((Int) -> Unit)? = null,
     emojiSuggestions: List<String> = emptyList(),
-    onSelectEmojiSuggestion: ((String) -> Unit)? = null
+    onSelectEmojiSuggestion: ((String) -> Unit)? = null,
+    cloudCandidate: com.typefree.ime.ime.CloudCandidate? = null,
+    onCloudSelect: (com.typefree.ime.ime.CloudCandidate) -> Unit = {},
+    flypyHints: List<FlypyHint> = emptyList(),
+    onFlypyHint: (FlypyHint) -> Unit = {}
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
     val metrics = LocalKeyboardMetrics.current
-    val scrollState = rememberScrollState()
-    val latestCandidatesCount by rememberUpdatedState(candidates.size)
-    val latestHasMore by rememberUpdatedState(hasMoreCandidates)
+    // Reuse the scroll and measurement state across syllables, not across input sessions.
+    val strip = remember { LazyListState() }
+    val showCloud = cloudCandidate != null && candidates.none { it.text == cloudCandidate.text }
+    val latestCount by rememberUpdatedState(candidates.size)
+    val latestItemCount by rememberUpdatedState(CandidatePaginationGuard.stripItemCount(candidates.size))
+    val latestHasMore by rememberUpdatedState(hasMoreCandidates && !isSheetExpanded)
     val latestOnRequestMore by rememberUpdatedState(onRequestMoreCandidates)
-
     LaunchedEffect(composingCode) {
-        scrollState.scrollTo(0)
-        var paginationState = CandidatePaginationGuard.onCodeOrSessionReset()
-        withFrameNanos { }
+        if (strip.canScrollBackward || strip.isScrollInProgress) strip.scrollToItem(0)
+        var page = CandidatePaginationGuard.onCodeOrSessionReset()
         snapshotFlow {
-            Triple(scrollState.value, scrollState.maxValue, latestHasMore)
-        }.collect { (scrollValue, scrollMaxValue, hasMore) ->
-            val currentCount = latestCandidatesCount
-            paginationState = CandidatePaginationGuard.syncCandidateCount(paginationState, currentCount)
-            if (
-                CandidatePaginationGuard.shouldRequestMore(
-                    state = paginationState,
-                    currentCandidateCount = currentCount,
-                    hasMoreCandidates = hasMore,
-                    isNearEnd = CandidatePaginationGuard.isStripNearEnd(scrollValue, scrollMaxValue)
-                )
-            ) {
-                paginationState = CandidatePaginationGuard.markRequested(paginationState, currentCount)
+            val info = strip.layoutInfo
+            val last = info.visibleItemsInfo.lastOrNull()
+            latestCount to (latestHasMore && last != null && CandidatePaginationGuard.isLazyStripNearEnd(
+                info.totalItemsCount, latestItemCount, last.index,
+                last.offset + last.size - info.viewportEndOffset, strip.canScrollBackward || strip.canScrollForward
+            ))
+        }.collect { (count, atEnd) ->
+            page = CandidatePaginationGuard.syncCandidateCount(page, count)
+            if (CandidatePaginationGuard.shouldRequestMore(page, count, latestHasMore, atEnd)) {
+                page = CandidatePaginationGuard.markRequested(page, count)
                 latestOnRequestMore()
-                // Wait for recomposition + layout to expand horizontal ScrollState.maxValue before re-checking
-                withFrameNanos { }
-                withFrameNanos { }
-                while (true) {
-                    val settledCount = latestCandidatesCount
-                    paginationState = CandidatePaginationGuard.syncCandidateCount(paginationState, settledCount)
-                    val stillNearEnd = CandidatePaginationGuard.shouldRequestMore(
-                        state = paginationState,
-                        currentCandidateCount = settledCount,
-                        hasMoreCandidates = latestHasMore,
-                        isNearEnd = CandidatePaginationGuard.isStripNearEnd(scrollState.value, scrollState.maxValue)
-                    )
-                    if (!stillNearEnd) break
-                    paginationState = CandidatePaginationGuard.markRequested(paginationState, settledCount)
-                    latestOnRequestMore()
-                    withFrameNanos { }
-                    withFrameNanos { }
-                }
             }
         }
     }
 
+    val expandable = KeyboardMetrics.shouldShowCandidateExpandButton(
+        candidateCount = candidates.size, hasMoreCandidates = hasMoreCandidates, scale = metrics.candidateFontScale
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(metrics.topBarHeight),
+            .height(metrics.topBarHeight)
+            .candidatePull(composingCode, isSheetExpanded, isSheetExpanded || expandable, onToggle = onToggleSheet),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
-        if (candidates.isEmpty()) {
+        if (candidates.isEmpty() && flypyHints.isNotEmpty()) {
+            Row(
+                Modifier.weight(1f).fillMaxHeight().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(composingCode.takeLast(2) + " →", color = palette.keyTextMuted, fontSize = 14.sp)
+                flypyHints.forEach { hint ->
+                    Box(
+                        Modifier.fillMaxHeight().clickable { onFlypyHint(hint) }.padding(horizontal = 12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(hint.replacement.takeLast(2) + " · " + hint.reading, color = palette.panelAccent,
+                            fontSize = 16.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+                    }
+                }
+            }
+        } else if (candidates.isEmpty()) {
             val emptyHint = when {
                 composingCode.all { it == '`' } -> "反查：输双拼查形(如 ji`) 或 输双形查音(如 `bo)"
                 inputScheme.usesRime -> "无匹配候选 · 按回车上屏编码或空格清屏"
@@ -576,51 +579,53 @@ fun CandidateStrip(
                 onBlock = { onBlockCandidate(firstCand.text) }
             )
 
-            // 2. Scrollable 2..N candidates (with Pinyin/Double-Pinyin Emoji suggestion pills right after Candidate #2
-            //    so Candidate #1 (Space) and Candidate #2 (`;`) stay at exact muscle-memory positions)
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .horizontalScroll(scrollState),
+            val tailStart = CandidatePaginationGuard.FIRST_LAZY_INDEX
+            val renderChoice: @Composable (Int) -> Unit = { index ->
+                val cand = candidates[index]
+                CandidateChipItem(
+                    index = index, cand = cand, isFirst = false,
+                    codetableEnhancerActive = codetableEnhancerActive,
+                    isPinned = cand.text in pinnedWordsForCurrentCode,
+                    onClick = { onSelectCandidate(index) },
+                    onPin = { onPinCandidate(cand.text) },
+                    onUnpin = { onUnpinCandidate(cand.text) },
+                    onBlock = { onBlockCandidate(cand.text) }
+                )
+            }
+            // Avoid a separate subcomposition for each common-case chip on every keypress.
+            // The tail stays virtualized even when Rime has already supplied hundreds of words.
+            LazyRow(
+                state = strip,
+                modifier = Modifier.weight(1f).fillMaxHeight(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                val secondCand = candidates.getOrNull(1)
-                if (secondCand != null) {
-                    CandidateChipItem(
-                        index = 1,
-                        cand = secondCand,
-                        isFirst = false,
-                        codetableEnhancerActive = codetableEnhancerActive,
-                        isPinned = secondCand.text in pinnedWordsForCurrentCode,
-                        onClick = { onSelectCandidate(1) },
-                        onPin = { onPinCandidate(secondCand.text) },
-                        onUnpin = { onUnpinCandidate(secondCand.text) },
-                        onBlock = { onBlockCandidate(secondCand.text) }
-                    )
-                }
-                emojiSuggestions.forEach { glyph ->
-                    if (glyph.isNotBlank()) {
-                        EmojiSuggestionChip(
-                            glyph = glyph,
-                            onClick = { onSelectEmojiSuggestion?.invoke(glyph) }
-                        )
+                item(key = "head", contentType = "head") {
+                    Row(
+                        modifier = Modifier.fillMaxHeight(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        if (candidates.size >= 2) renderChoice(1)
+                        if (showCloud && cloudCandidate != null) {
+                            Box(
+                                Modifier.fillMaxHeight().clickable { onCloudSelect(cloudCandidate) }.padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("☁ " + cloudCandidate.text, color = palette.panelAccent,
+                                    fontSize = metrics.candidateFontSizeSp.sp, maxLines = 1)
+                            }
+                        }
+                        emojiSuggestions.forEach { glyph ->
+                            if (glyph.isNotBlank()) EmojiSuggestionChip(
+                                glyph = glyph, onClick = { onSelectEmojiSuggestion?.invoke(glyph) }
+                            )
+                        }
+                        for (index in 2 until minOf(candidates.size, tailStart)) renderChoice(index)
                     }
                 }
-                candidates.drop(2).forEachIndexed { offsetIdx, cand ->
-                    val actualIdx = offsetIdx + 2
-                    CandidateChipItem(
-                        index = actualIdx,
-                        cand = cand,
-                        isFirst = false,
-                        codetableEnhancerActive = codetableEnhancerActive,
-                        isPinned = cand.text in pinnedWordsForCurrentCode,
-                        onClick = { onSelectCandidate(actualIdx) },
-                        onPin = { onPinCandidate(cand.text) },
-                        onUnpin = { onUnpinCandidate(cand.text) },
-                        onBlock = { onBlockCandidate(cand.text) }
-                    )
+                items((candidates.size - tailStart).coerceAtLeast(0), key = { it + tailStart }) { offset ->
+                    renderChoice(offset + tailStart)
                 }
             }
         }
@@ -666,19 +671,11 @@ fun CandidateStrip(
         // 3. Expand All Candidates Grid Toggle (`[▾]` crisp vector chevron)
         val stripFeedback = LocalKeyFeedbackTrigger.current
         val stripView = LocalView.current
-        if (
-            KeyboardMetrics.shouldShowCandidateExpandButton(
-                candidateCount = candidates.size,
-                hasMoreCandidates = hasMoreCandidates,
-                scale = metrics.candidateFontScale
-            )
-        ) {
+    if (expandable || isSheetExpanded) {
             Box(
                 modifier = Modifier
                     .size(metrics.topBarActionButtonSize)
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSheetExpanded) palette.capsuleSelectedBg else palette.keyCapSecondaryBg)
-                    .border(1.dp, palette.keyBorder, RoundedCornerShape(8.dp))
                     .clickable {
                         stripFeedback.onTouchFeedback(HapticTier.CANDIDATE_TAP, stripView, KeySoundType.STANDARD, false)
                         onToggleSheet()
@@ -703,8 +700,6 @@ fun CandidateStrip(
             modifier = Modifier
                 .size(metrics.topBarActionButtonSize)
                 .clip(RoundedCornerShape(8.dp))
-                .background(palette.keyCapSecondaryBg)
-                .border(1.dp, palette.keyBorder, RoundedCornerShape(8.dp))
                 .clickable(onClick = onClearCode),
             contentAlignment = Alignment.Center
         ) {
@@ -723,23 +718,15 @@ private fun EmojiSuggestionChip(
     glyph: String,
     onClick: () -> Unit
 ) {
-    val palette = LocalTypeFreeKeyboardPalette.current
     val metrics = LocalKeyboardMetrics.current
     val keyFeedback = LocalKeyFeedbackTrigger.current
     val hostView = LocalView.current
-    val chipShape = RoundedCornerShape(8.dp)
 
     Box(
         modifier = Modifier
-            .height(metrics.candidateChipHeight)
-            .widthIn(min = 36.dp)
-            .clip(chipShape)
-            .background(palette.panelAccentSolid.copy(alpha = if (palette.isDark) 0.13f else 0.08f))
-            .border(
-                width = 1.dp,
-                color = palette.panelAccentSolid.copy(alpha = if (palette.isDark) 0.42f else 0.34f),
-                shape = chipShape
-            )
+            .fillMaxHeight()
+            .widthIn(min = 40.dp)
+            .clip(RoundedCornerShape(6.dp))
             .clickable {
                 keyFeedback.onTouchFeedback(HapticTier.CANDIDATE_TAP, hostView, KeySoundType.STANDARD, true)
                 onClick()
@@ -776,7 +763,7 @@ private fun CandidateChipItem(
     val metrics = LocalKeyboardMetrics.current
     val keyFeedback = LocalKeyFeedbackTrigger.current
     val hostView = LocalView.current
-    var menuExpanded by remember { mutableStateOf(false) }
+    var menuExpanded by remember(index, cand.text) { mutableStateOf(false) }
     val longPressEnabled = codetableEnhancerActive && cand.text.isNotBlank() && !cand.text.startsWith("[")
     val maxCandChars = when (metrics.candidateFontScale) {
         CandidateFontScale.STANDARD -> 16
@@ -789,15 +776,10 @@ private fun CandidateChipItem(
     Box {
         Row(
             modifier = Modifier
-                .height(metrics.candidateChipHeight)
-                .then(if (isFirst) Modifier.widthIn(max = (210f * metrics.widthScale).dp) else Modifier)
-                .clip(RoundedCornerShape(8.dp))
-                .background(if (isFirst) palette.capsuleSelectedBg else palette.keyCapBg)
-                .border(
-                    width = 1.dp,
-                    color = if (isFirst) palette.keyTextPrimary.copy(alpha = 0.28f) else palette.keyBorder,
-                    shape = RoundedCornerShape(8.dp)
-                )
+                .fillMaxHeight()
+                .widthIn(min = 40.dp)
+                .then(if (isFirst) Modifier.widthIn(max = (180f * metrics.widthScale).dp) else Modifier)
+                .clip(RoundedCornerShape(6.dp))
                 .combinedClickable(
                     onClick = {
                         keyFeedback.onTouchFeedback(HapticTier.CANDIDATE_TAP, hostView, KeySoundType.STANDARD, true)
@@ -812,11 +794,11 @@ private fun CandidateChipItem(
                         null
                     }
                 )
-                .padding(horizontal = 9.dp),
+                .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.5.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            if (index < 3) {
+            if (codetableEnhancerActive && index < 3) {
                 Text(
                     text = "${index + 1}",
                     style = TextStyle(
@@ -838,10 +820,10 @@ private fun CandidateChipItem(
             Text(
                 text = visualCandText,
                 style = TextStyle(
-                    color = palette.keyTextPrimary,
+                    color = if (isFirst) palette.panelAccent else palette.keyTextPrimary,
                     fontSize = metrics.candidateFontSizeSp.sp,
                     lineHeight = (metrics.candidateFontSizeSp + 2.5f).sp,
-                    fontWeight = if (isFirst) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = if (isFirst) FontWeight.SemiBold else FontWeight.Normal,
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 ),
                 maxLines = 1,
@@ -862,7 +844,7 @@ private fun CandidateChipItem(
             }
         }
 
-        CandidateActionDropdownMenu(
+        if (menuExpanded) CandidateActionDropdownMenu(
             expanded = menuExpanded,
             isPinned = isPinned,
             onDismiss = { menuExpanded = false },
@@ -1016,12 +998,14 @@ fun CandidateGridOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .candidatePull(composingCode, expanded = true,
+                    canStart = { !vScroll.canScrollBackward && !vScroll.isScrollInProgress }, onToggle = onCollapse)
                 .verticalScroll(vScroll)
         ) {
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 candidates.forEachIndexed { idx, cand ->
                     var gridMenuExpanded by remember(cand.text, idx) { mutableStateOf(false) }
@@ -1030,9 +1014,8 @@ fun CandidateGridOverlay(
                         Row(
                             modifier = Modifier
                                 .height(gridRowHeight)
+                                .widthIn(min = 40.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(if (idx == 0) palette.capsuleSelectedBg else palette.keyCapBg)
-                                .border(1.dp, palette.keyBorder, RoundedCornerShape(8.dp))
                                 .combinedClickable(
                                     onClick = { onSelectCandidate(idx) },
                                     onLongClick = if (longPressEnabled) {
@@ -1041,7 +1024,7 @@ fun CandidateGridOverlay(
                                         null
                                     }
                                 )
-                                .padding(horizontal = 10.dp),
+                                .padding(horizontal = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
@@ -1053,9 +1036,9 @@ fun CandidateGridOverlay(
                             }
                             Text(
                                 text = gridCandText,
-                                color = palette.keyTextPrimary,
+                                color = if (idx == 0) palette.panelAccent else palette.keyTextPrimary,
                                 fontSize = gridFontSize,
-                                fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = if (idx == 0) FontWeight.SemiBold else FontWeight.Normal
                             )
                             if (cand.codeHint.isNotEmpty()) {
                                 Text(
@@ -1067,7 +1050,7 @@ fun CandidateGridOverlay(
                             }
                         }
 
-                        CandidateActionDropdownMenu(
+                        if (gridMenuExpanded) CandidateActionDropdownMenu(
                             expanded = gridMenuExpanded,
                             isPinned = cand.text in pinnedWordsForCurrentCode,
                             onDismiss = { gridMenuExpanded = false },

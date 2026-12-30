@@ -6,7 +6,7 @@ plugins {
 android {
     namespace = "com.typefree.pro.localai.nativelib"
     compileSdk = 36
-    ndkVersion = "28.0.13004108"
+    ndkVersion = providers.gradleProperty("TYPEFREE_NDK_VERSION").get()
 
     defaultConfig {
         minSdk = 26

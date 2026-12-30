@@ -314,6 +314,30 @@ object KeyGestureConfig {
         return KeyGestureProfile(swipeUpMap = swipeUp, longPressMap = longPress, swipeDownMap = swipeDown)
     }
 
+    /** Apply saved per-key overrides after selecting the language-specific defaults. */
+    fun qwertyPreset(isChinese: Boolean, classic: Boolean, direct: Boolean = false): KeyGestureProfile {
+        val base = defaultProfile(isChinese)
+        if (direct) {
+            // Keep digits in physical order. Each hint produces exactly one character, never an edit command.
+            val symbols = if (isChinese) "1234567890@#%&*-+（）：；、/～！？" else "1234567890@#%&*-+():;,/~!?"
+            val up = "qwertyuiopasdfghjklzxcvbnm".zip(symbols).associate { (key, char) ->
+                val text = char.toString()
+                key to KeyGestureBinding(KeyGestureActionType.COMMIT_TEXT, text = text, label = text)
+            }
+            return base.copy(swipeUpMap = up)
+        }
+        if (!isChinese || classic) return base
+        val up = base.swipeUpMap.toMutableMap()
+        for ((key, symbol) in mapOf(
+            'q' to "：", 't' to "~", 'u' to "%", 'i' to "+", 'o' to "-", 'p' to "#",
+            'f' to "；", 'z' to "&", 'x' to "_", 'c' to "/", 'b' to "*"
+        )) {
+            up[key] = KeyGestureBinding(KeyGestureActionType.COMMIT_TEXT, text = symbol, label = symbol)
+        }
+        up['l'] = KeyGestureBinding(KeyGestureActionType.COMMIT_PAIRED, text = "【", rightText = "】", label = "【】")
+        return base.copy(swipeUpMap = up)
+    }
+
     fun toJson(profile: KeyGestureProfile): String {
         val sb = StringBuilder(1400)
         sb.append("{\"swipeUp\":")

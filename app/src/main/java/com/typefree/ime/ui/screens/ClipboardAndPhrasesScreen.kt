@@ -2673,11 +2673,11 @@ private fun ClipboardRulesSubPage(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
                     PreferenceSwitchRow(
-                        title = tr("顶栏刚复制内容一键粘贴提示", "Top-Bar Smart Paste Chip", "頂欄剛複製內容一鍵貼上提示"),
+                        title = tr("最近复制 · 一键粘贴", "Quick paste", "最近複製 · 一鍵貼上"),
                         subtitle = tr(
-                            "复制短信验证码、取件码、链接或文本后在键盘顶栏浮现快捷胶囊",
-                            "Surface newly copied OTP codes, pickup codes, links, or text in the keyboard top bar",
-                            "複製驗證碼、取件碼、連結或文字後在鍵盤頂欄浮現快捷膠囊"
+                            "仅提示 45 秒内复制的内容，过滤疑似验证码、密码和令牌。",
+                            "Suggest recent copies for 45 seconds. Hide suspected codes, passwords and tokens.",
+                            "僅提示 45 秒內複製的內容，過濾疑似驗證碼、密碼和權杖。"
                         ),
                         checked = settings.clipboardQuickPasteSuggestion,
                         onCheckedChange = { enabled ->

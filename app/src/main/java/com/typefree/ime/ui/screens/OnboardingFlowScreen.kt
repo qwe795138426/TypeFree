@@ -18,10 +18,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -131,6 +132,7 @@ import com.typefree.ime.ui.components.MochiSelectCard
 import com.typefree.ime.ui.components.TypeFreeIcons
 import com.typefree.ime.ui.components.rememberLocalModelRegistrySnapshot
 import com.typefree.ime.ui.theme.TypeFreeAmber
+import com.typefree.ime.ui.theme.LocalTypeFreeKeyboardPalette
 import com.typefree.ime.ui.theme.TypeFreeEmerald
 import com.typefree.ime.ui.theme.TypeFreeRose
 import kotlinx.coroutines.Dispatchers
@@ -947,18 +949,11 @@ fun OnboardingFlowScreen(
                         )
                     }
 
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = "${safeStep + 1} / $totalSteps",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
-                        )
-                    }
+                    Text(
+                        text = "${safeStep + 1} / $totalSteps",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 when (activeStage) {
@@ -1021,8 +1016,9 @@ fun OnboardingFlowScreen(
                     .fillMaxWidth()
                     .height(4.dp)
                     .clip(CircleShape),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
+                color = LocalTypeFreeKeyboardPalette.current.panelAccent,
+                trackColor = MaterialTheme.colorScheme.surfaceVariant,
+                drawStopIndicator = {}
             )
         }
 
@@ -1034,17 +1030,12 @@ fun OnboardingFlowScreen(
                 .weight(1f),
             transitionSpec = {
                 val forward = targetState >= initialState
-                val slideSpec = spring<androidx.compose.ui.unit.IntOffset>(
-                    dampingRatio = 0.86f,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-                if (forward) {
-                    (slideInHorizontally(slideSpec) { it / 3 } + fadeIn()) togetherWith
-                        (slideOutHorizontally(slideSpec) { -it / 3 } + fadeOut())
-                } else {
-                    (slideInHorizontally(slideSpec) { -it / 3 } + fadeIn()) togetherWith
-                        (slideOutHorizontally(slideSpec) { it / 3 } + fadeOut())
-                }
+                val slideSpec = tween<androidx.compose.ui.unit.IntOffset>(340)
+                val direction = if (forward) 1 else -1
+                (slideInHorizontally(slideSpec) { direction * it / 10 } +
+                    fadeIn(tween(260))) togetherWith
+                    (slideOutHorizontally(slideSpec) { -direction * it / 10 } +
+                        fadeOut(tween(180)))
             },
             label = "onboardingStepTransition"
         ) { step ->
@@ -1431,10 +1422,7 @@ private fun OnboardingStep1EnableAndSwitch(
     onManualNext: () -> Unit
 ) {
     val appLang = LocalAppLanguage.current
-    val toggleTrackColor by animateColorAsState(
-        targetValue = if (isImeEnabled) TypeFreeEmerald else MaterialTheme.colorScheme.primary,
-        label = "imeDemoToggleColor"
-    )
+    val accent = LocalTypeFreeKeyboardPalette.current.panelAccent
 
     Column(
         modifier = Modifier
@@ -1449,8 +1437,8 @@ private fun OnboardingStep1EnableAndSwitch(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = when {
-                        !isImeEnabled -> tr("第一步，启用灵言键盘", "Step 1: Enable TypeFree Keyboard", "第一步，啟用靈言鍵盤")
-                        !isImeSelected -> tr("最后一下，设为当前输入法", "Almost there: Select TypeFree", "最後一下，設為目前輸入法")
+                        !isImeEnabled -> tr("启用灵言键盘", "Enable TypeFree", "啟用靈言鍵盤")
+                        !isImeSelected -> tr("切换到灵言键盘", "Select TypeFree", "切換到靈言鍵盤")
                         else -> tr("✓ 已设为当前默认输入法", "✓ TypeFree is now active", "✓ 已設為目前預設輸入法")
                     },
                     style = MaterialTheme.typography.headlineSmall,
@@ -1460,9 +1448,9 @@ private fun OnboardingStep1EnableAndSwitch(
                 Text(
                     text = when {
                         !isImeEnabled -> tr(
-                            "在系统输入法列表中打开「灵言 TypeFree」，开启后会自动返回这里",
-                            "Toggle on \"TypeFree\" in Android Keyboard Settings — you'll return here automatically.",
-                            "在系統輸入法清單中打開「TypeFree」，開啟後會自動返回這裡"
+                            "前往系统设置，打开「灵言 TypeFree」旁的开关。",
+                            "In keyboard settings, turn on the switch next to TypeFree.",
+                            "前往系統設定，打開「TypeFree」旁的開關。"
                         )
                         !isImeSelected -> tr(
                             "在弹出的菜单中选择「灵言 TypeFree」",
@@ -1477,90 +1465,49 @@ private fun OnboardingStep1EnableAndSwitch(
                 )
             }
 
-            // Minimalist Android System Settings Toggle Preview Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = ContinuousRoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surface,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f))
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Text(
-                        text = if (!isImeEnabled) {
-                            tr("系统键盘管理列表示意", "System On-Screen Keyboard List", "系統鍵盤管理清單示意")
-                        } else {
-                            tr("默认输入法状态", "Default Keyboard Status", "預設輸入法狀態")
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Surface(
-                        shape = ContinuousRoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.2.dp, toggleTrackColor.copy(alpha = 0.55f))
-                    ) {
+                Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    repeat(2) { index ->
+                        val done = if (index == 0) isImeEnabled else isImeSelected
+                        val active = !done && (index == 0 || isImeEnabled)
+                        val tint = if (done || active) accent else MaterialTheme.colorScheme.onSurfaceVariant
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .background(MaterialTheme.colorScheme.primary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = TypeFreeIcons.LogoMark,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Column {
-                                    Text(
-                                        text = tr("灵言 TypeFree", "TypeFree (AI Voice Keyboard)", "TypeFree"),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                    Text(
-                                        text = when {
-                                            isImeEnabled && isImeSelected -> tr("已启用并设为默认键盘", "Enabled & set as default", "已啟用並設為預設鍵盤")
-                                            isImeEnabled -> tr("已启用 · 待选为当前键盘", "Enabled · Tap below to select", "已啟用 · 待選為目前鍵盤")
-                                            else -> tr("找到此项并打开右侧开关", "Find this item and toggle on", "找到此項並打開右側開關")
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isImeEnabled) TypeFreeEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
                             Box(
-                                modifier = Modifier
-                                    .width(46.dp)
-                                    .height(26.dp)
-                                    .clip(CircleShape)
-                                    .background(toggleTrackColor)
-                                    .padding(3.dp),
-                                contentAlignment = Alignment.CenterEnd
+                                modifier = Modifier.size(44.dp).clip(RoundedCornerShape(14.dp))
+                                    .background(tint.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .clip(CircleShape)
-                                        .background(Color.White)
+                                Icon(
+                                    imageVector = if (index == 0) TypeFreeIcons.LogoMark else TypeFreeIcons.KeyboardGrid,
+                                    contentDescription = null,
+                                    tint = tint,
+                                    modifier = Modifier.size(23.dp)
+                                )
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(
+                                    text = if (index == 0) tr("启用 TypeFree", "Enable TypeFree", "啟用 TypeFree")
+                                        else tr("设为当前输入法", "Select keyboard", "設為目前輸入法"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        done -> tr("已完成", "Done", "已完成")
+                                        active -> tr("下一步", "Up next", "下一步")
+                                        else -> tr("启用后即可切换", "Available after enabling", "啟用後即可切換")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = tint
                                 )
                             }
                         }
@@ -1569,21 +1516,21 @@ private fun OnboardingStep1EnableAndSwitch(
             }
 
             if (!isImeEnabled) {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = ContinuousRoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.48f)
-                ) {
+                Column(Modifier.padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = tr("为什么会看到安全提示？", "Why the security notice?", "為什麼會看到安全提示？"),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Text(
                         text = tr(
-                            "🔒 开启时安卓系统会弹出通用安全例行提醒（所有第三方输入法均会显示）。TypeFree 无后台收集服务器，且支持纯离线零出网模式，可放心开启。",
-                            "🔒 Android displays a standard system notice for every third-party keyboard. TypeFree has zero developer telemetry servers and supports 100% offline air-gapped speech & AI.",
-                            "🔒 開啟時 Android 系統會彈出一般安全提醒（所有第三方輸入法皆會顯示）。TypeFree 無背景收集伺服器，且支援純離線零連網模式，請放心開啟。"
+                            "输入法可以读取你输入的内容，因此 Android 会在启用第三方键盘时提醒你。只需打字时，无需开启麦克风或配置云端服务。",
+                            "Android warns you because keyboards can read what you type. Typing alone requires neither microphone access nor a cloud service.",
+                            "輸入法可以讀取你輸入的內容，因此 Android 會在啟用第三方鍵盤時提醒你。只需打字時，無需開啟麥克風或設定雲端服務。"
                         ),
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        lineHeight = 19.sp,
-                        modifier = Modifier.padding(14.dp)
+                        lineHeight = 21.sp
                     )
                 }
             }
@@ -1603,11 +1550,11 @@ private fun OnboardingStep1EnableAndSwitch(
                         onClick = onOpenSystemImeSettings,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
+                            .heightIn(min = 52.dp),
                         shape = ContinuousRoundedCornerShape(16.dp)
                     ) {
                         Text(
-                            text = tr("去系统设置开启", "Open Keyboard Settings", "去系統設定開啟"),
+                            text = tr("打开键盘设置", "Open Keyboard Settings", "打開鍵盤設定"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -1618,7 +1565,7 @@ private fun OnboardingStep1EnableAndSwitch(
                         onClick = onShowImePicker,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp),
+                            .heightIn(min = 52.dp),
                         shape = ContinuousRoundedCornerShape(16.dp)
                     ) {
                         Text(
@@ -1730,30 +1677,17 @@ private fun OnboardingStep2TypingScheme(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = tr("英文 QWERTY（智能纠错 + AI 语音）", "English QWERTY (Smart Autocorrect + AI Voice)", "英文 QWERTY（智慧糾錯 + AI 語音）"),
+                                text = tr("英文 QWERTY", "English QWERTY", "英文 QWERTY"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (appLang == AppLang.EN) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = TypeFreeEmerald.copy(alpha = 0.14f)
-                                ) {
-                                    Text(
-                                        text = "Recommended",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = TypeFreeEmerald,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+
                         }
                         Text(
                             text = tr(
-                                "智能句首大写 · dont→don't 自动缩写纠错 · 单退格撤销 · 随时一键切中文",
-                                "Smart auto-capitalization · Contractions & typo autocorrect · 1-tap Backspace undo",
-                                "智慧句首大寫 · 自動縮寫糾錯 · 單退格復原 · 隨時一鍵切中文"
+                                "智能纠错 · 退格撤销 · AI 语音 · 一键切中文",
+                                "Autocorrect · Backspace to undo · AI voice · Switch to Chinese",
+                                "智慧糾錯 · 退格復原 · AI 語音 · 一鍵切中文"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1772,9 +1706,9 @@ private fun OnboardingStep2TypingScheme(
                 )
                 Text(
                     text = tr(
-                        "后续随时可在「键盘」页切换，或导入外部 Rime 方案包",
-                        "Switch between English and Bilingual Chinese/Rime layouts anytime in Keyboard settings.",
-                        "後續隨時可在「鍵盤」頁切換，或匯入外部 Rime 方案包"
+                        "可在「键盘」页切换或导入 Rime 方案。",
+                        "Switch layouts or import Rime schemes in Keyboard settings.",
+                        "可在「鍵盤」頁切換或匯入 Rime 方案。"
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1801,19 +1735,7 @@ private fun OnboardingStep2TypingScheme(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (appLang != AppLang.EN) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.surfaceVariant
-                                ) {
-                                    Text(
-                                        text = tr("默认", "Default", "預設"),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+
                         }
                         Text(
                             text = tr("整句连打 · 动态词频联想", "Full-sentence Chinese Pinyin + 1-tap EN toggle", "整句連打 · 動態詞頻聯想"),
@@ -1857,26 +1779,11 @@ private fun OnboardingStep2TypingScheme(
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = if (selectedChoice == OnboardingTypingChoice.DOUBLE_FLYPY) {
-                                    TypeFreeEmerald.copy(alpha = 0.15f)
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                }
-                            ) {
-                                Text(
-                                    text = AppStrings.doublePinyinLayoutShortLabel(selectedDoublePinyinLayout, appLang),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (selectedChoice == OnboardingTypingChoice.DOUBLE_FLYPY) {
-                                        TypeFreeEmerald
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurfaceVariant
-                                    },
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = AppStrings.doublePinyinLayoutShortLabel(selectedDoublePinyinLayout, appLang),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
                             text = tr("两键一字 · 内置小鹤 / 自然码 / 微软 / 搜狗 / 智能ABC / 紫光", "6 mainstream 2-stroke Chinese Shuangpin layouts built in", "兩鍵一字 · 內建小鶴 / 自然碼 / 微軟 / 搜狗 / 智慧ABC / 紫光"),
@@ -2451,22 +2358,15 @@ private fun OnboardingStep3VoiceAndAiRoute(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = tr("📱 本机离线引擎", "📱 On-Device Offline AI", "📱 本機離線引擎"),
+                                text = tr("本机离线引擎", "On-Device Offline AI", "本機離線引擎"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = TypeFreeEmerald.copy(alpha = 0.14f)
-                            ) {
-                                Text(
-                                    text = tr("免 Key · 零费用", "No API Key · Free", "免 Key · 零費用"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = TypeFreeEmerald,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
+                            Text(
+                                text = tr("免 Key · 零费用", "No API Key · Free", "免 Key · 零費用"),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Text(
                             text = if (offlineExpanded) tr("收起 ▴", "Hide ▴", "收起 ▴") else tr("展开 ▸", "Select ▸", "展開 ▸"),
@@ -2594,22 +2494,11 @@ private fun OnboardingStep3VoiceAndAiRoute(
                             modifier = Modifier.weight(1f)
                         ) {
                             Text(
-                                text = tr("☁️ 服务商云端 API", "☁️ Bring Your Own Key (BYOK)", "☁️ 服務商雲端 API"),
+                                text = tr("服务商云端 API", "Bring Your Own Key (BYOK)", "服務商雲端 API"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = tr("满血全功能", "Full Power", "滿血全功能"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
-                            }
+
                         }
                         Text(
                             text = if (cloudExpanded) tr("收起 ▴", "Hide ▴", "收起 ▴") else tr("展开 ▸", "Select ▸", "展開 ▸"),
@@ -2623,9 +2512,9 @@ private fun OnboardingStep3VoiceAndAiRoute(
                         tag = tr("优势", "Pros", "優勢"),
                         tagColor = TypeFreeEmerald,
                         text = tr(
-                            "约 0.5 秒流式极速出稿，完整支持帮我写、选中改写、弧形快译与 🔍 问 AI 知识卡片",
-                            "~0.5s streaming polish via Gemini / OpenAI-compatible / DeepSeek, unlocking Help Write, Voice Edit, Arc Translate & 🔍 Ask AI.",
-                            "約 0.5 秒串流極速出稿，完整支援幫我寫、選取改寫、弧形快譯與 🔍 問 AI 知識卡片"
+                            "约 0.5 秒流式极速出稿，完整支持帮我写、选中改写、弧形快译与 问 AI 知识卡片",
+                            "~0.5s streaming polish via Gemini / OpenAI-compatible / DeepSeek, unlocking Help Write, Voice Edit, Arc Translate & Ask AI.",
+                            "約 0.5 秒串流極速出稿，完整支援幫我寫、選取改寫、弧形快譯與 問 AI 知識卡片"
                         )
                     )
                     ProsConsLine(
@@ -2788,9 +2677,9 @@ private fun OnboardingStep3VoiceAndAiRoute(
         ) {
             Text(
                 text = tr(
-                    "💡 习惯保留系统键盘或 Gboard？完成引导后，你也可以在「首页」开启「悬浮语音胶囊」，不切键盘随时唤起 AI 语音直插光标。",
-                    "💡 Love keeping Gboard? After setup, you can also enable the Floating Voice Bubble on the Home tab to use TypeFree AI voice dictation over any keyboard!",
-                    "💡 習慣保留系統鍵盤或 Gboard？完成引導後，您也可以在「首頁」開啟「懸浮語音膠囊」，不切鍵盤隨時使用 AI 語音輸入。"
+                    "想继续用原来的键盘？在首页开启悬浮球，也能直接语音输入。",
+                    "Keep your keyboard and enable the floating voice bubble from Home for dictation.",
+                    "想繼續用原來的鍵盤？在首頁開啟懸浮球，也能直接語音輸入。"
                 ),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2877,9 +2766,9 @@ private fun OnboardingStep4LiveTrial(
     val promptTip = when {
         isReadyNow && step3Result != OnboardingStep3Result.SKIPPED_TYPING_ONLY ->
             tr(
-                "🎙️ 按住麦克风试着说：「明天下午两点，哦不对改成三点半，跟王总对一下方案」",
-                "🎙️ Hold the mic and try saying: \"Let's meet tomorrow at 2pm — actually make that 3:30pm to review the launch plan.\"",
-                "🎙️ 按住麥克風試著說：「明天下午兩點，喔不對改成三點半，跟王總對一下方案」"
+                "按住麦克风试着说：「明天下午两点，哦不对改成三点半，跟王总对一下方案」",
+                "Hold the mic and try saying: \"Let's meet tomorrow at 2pm — actually make that 3:30pm to review the launch plan.\"",
+                "按住麥克風試著說：「明天下午兩點，喔不對改成三點半，跟王總對一下方案」"
             )
         else ->
             tr(
@@ -2916,9 +2805,9 @@ private fun OnboardingStep4LiveTrial(
                 ) {
                     Text(
                         text = tr(
-                            "📥 离线模型后台下载中 ($pct%)，完成后自动激活语音",
-                            "📥 Downloading offline AI in background ($pct%) — voice activates automatically when ready",
-                            "📥 離線模型背景下載中 ($pct%)，完成後自動啟用語音"
+                            "离线模型后台下载中 ($pct%)，完成后自动激活语音",
+                            "Downloading offline AI in background ($pct%) — voice activates automatically when ready",
+                            "離線模型背景下載中 ($pct%)，完成後自動啟用語音"
                         ),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold,

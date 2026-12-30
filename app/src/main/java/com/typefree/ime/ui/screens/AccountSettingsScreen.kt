@@ -210,9 +210,8 @@ fun AccountSettingsScreen(
                 Surface(
                     onClick = { triggerUpdateCheck() },
                     enabled = !isCheckingUpdate,
-                    shape = RoundedCornerShape(50),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                    shape = MaterialTheme.shapes.small,
+                    color = androidx.compose.ui.graphics.Color.Transparent
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -1348,11 +1347,11 @@ private fun AppearanceAndPreferencesPane(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
 
                 PreferenceSwitchRow(
-                    title = tr("顶栏刚复制内容一键粘贴提示", "Top-Bar Quick Paste Chip", "頂欄剛複製內容一鍵貼上提示"),
+                    title = tr("最近复制 · 一键粘贴", "Quick paste", "最近複製 · 一鍵貼上"),
                     subtitle = tr(
-                        "复制短信验证码、链接或文本后在键盘顶栏浮现快捷胶囊，一键填入",
-                        "Shows a one-tap paste chip on the top bar right after copying codes, links, or text",
-                        "複製簡訊驗證碼、連結或文字後在鍵盤頂欄浮現快捷膠囊，一鍵填入"
+                        "仅提示 45 秒内复制的内容，过滤疑似验证码、密码和令牌。",
+                        "Suggest recent copies for 45 seconds. Hide suspected codes, passwords and tokens.",
+                        "僅提示 45 秒內複製的內容，過濾疑似驗證碼、密碼和權杖。"
                     ),
                     checked = settings.clipboardQuickPasteSuggestion,
                     onCheckedChange = { enabled ->
@@ -1397,7 +1396,7 @@ private fun AppearanceAndPreferencesPane(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
 
                 PreferenceSwitchRow(
-                    title = tr("🎵 录音时自动暂停外放媒体", "🎵 Pause Media While Recording", "🎵 錄音時自動暫停外放媒體"),
+                    title = tr("录音时自动暂停外放媒体", "Pause Media While Recording", "錄音時自動暫停外放媒體"),
                     subtitle = tr(
                         "录音时自动暂停正在播放的音乐或视频，松手后恢复",
                         "Pauses active music or video playback during recording and resumes on release",
@@ -1412,7 +1411,7 @@ private fun AppearanceAndPreferencesPane(
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
 
                 PreferenceSwitchRow(
-                    title = tr("🤫 轻声高灵敏收音", "🤫 Whisper High-Gain Mode", "🤫 輕聲高靈敏收音"),
+                    title = tr("轻声高灵敏收音", "Whisper High-Gain Mode", "輕聲高靈敏收音"),
                     subtitle = tr(
                         "适合安静环境下贴近麦克风轻声说话，语音面板也可切换",
                         "Boosts mic sensitivity for quiet speaking; also toggleable on the voice panel",
@@ -1446,11 +1445,11 @@ private fun AppearanceAndPreferencesPane(
                 )
 
                 PreferenceSwitchRow(
-                    title = tr("🔍 顶栏「问AI」随手查胶囊", "🔍 Top-Bar \"Ask AI\" Chip", "🔍 頂欄「問AI」隨手查膠囊"),
+                    title = tr("顶栏显示「问 AI」", "Show Ask AI in toolbar", "頂欄顯示「問 AI」"),
                     subtitle = tr(
-                        "在普通输入框打字满 2 个字后，键盘顶栏自动浮现「🔍 问AI」，点击在键盘内弹出解答卡片",
-                        "Shows \"🔍 Ask AI\" on the top bar after typing 2+ chars to answer queries inline",
-                        "在一般輸入框打字滿 2 個字後，鍵盤頂欄自動浮現「🔍 問AI」，點擊在鍵盤內彈出解答卡片"
+                        "在普通输入框打字满 2 个字后，键盘顶栏自动浮现「问AI」，点击在键盘内弹出解答卡片",
+                        "Shows \"Ask AI\" on the top bar after typing 2+ chars to answer queries inline",
+                        "在一般輸入框打字滿 2 個字後，鍵盤頂欄自動浮現「問AI」，點擊在鍵盤內彈出解答卡片"
                     ),
                     checked = settings.equalEqualAskAiEnabled,
                     onCheckedChange = { enabled ->
@@ -1671,9 +1670,9 @@ private fun AppearanceAndPreferencesPane(
                         }
                         Text(
                             text = tr(
-                                "• 自有接口直连：音频与文本由手机直接发送至你配置的 Gemini、DeepSeek、阿里云百炼、火山豆包、硅基流动或自定义网关接口，无第三方中转。\n• 本机存储：API Key、历史记录、个人词典、剪贴板与风格配置均保存在当前设备本地。\n• v3.9 主要功能：支持智能英文键盘、流式语音与离线 AI、雾凇/小鹤中文键盘、✍️ 帮我写与选中改写、🔍 问AI、弧形快译与智能剪贴板。",
-                                "• Direct API Connection: Audio and text are sent directly from your phone to your configured Gemini, OpenAI, DeepSeek, DashScope, Doubao, SiliconFlow, or custom gateway with zero middleman servers.\n• On-Device Storage: API keys, history, personal dictionary, clipboard, and tone styles stay locally on this device.\n• Key Features: Smart English QWERTY, streaming & offline voice AI, Rime/Flypy keyboard, ✍️ Help Me Write & Rewrite, 🔍 Ask AI, Arc Translate, and Smart Clipboard.",
-                                "• 自有介面直連：音訊與文字由手機直接傳送至你設定的 Gemini、DeepSeek、阿里雲百煉、火山豆包、矽基流動或自訂閘道介面，無第三方中轉。\n• 本機儲存：API Key、歷史記錄、個人詞典、剪貼簿與風格設定均儲存在目前裝置本機。\n• 核心功能：支援智慧英文鍵盤、串流與離線語音 AI、霧凇/小鶴中文鍵盤、✍️ 幫我寫與選取改寫、🔍 問AI、弧形快譯與智慧剪貼簿。"
+                                "• 自有接口直连：音频与文本由手机直接发送至你配置的 Gemini、DeepSeek、阿里云百炼、火山豆包、硅基流动或自定义网关接口，无第三方中转。\n• 本机存储：API Key、历史记录、个人词典、剪贴板与风格配置均保存在当前设备本地。\n• 开启 Google 云拼音后，当前全拼编码（含已开启的小鹤双拼转换结果）会发送至 Google。\n• 主要功能：支持智能英文键盘、流式语音与离线 AI、雾凇/小鹤中文键盘、帮我写与选中改写、问AI、弧形快译与智能剪贴板。",
+                                "• Direct API Connection: Audio and text are sent directly from your phone to your configured Gemini, OpenAI, DeepSeek, DashScope, Doubao, SiliconFlow, or custom gateway with zero middleman servers.\n• On-Device Storage: API keys, history, personal dictionary, clipboard, and tone styles stay locally on this device.\n• Google cloud Pinyin sends current Pinyin (including opted-in Flypy conversions) to Google when enabled.\n• Key Features: Smart English QWERTY, streaming & offline voice AI, Rime/Flypy keyboard, Help Me Write & Rewrite, Ask AI, Arc Translate, and Smart Clipboard.",
+                                "• 自有介面直連：音訊與文字由手機直接傳送至你設定的 Gemini、DeepSeek、阿里雲百煉、火山豆包、矽基流動或自訂閘道介面，無第三方中轉。\n• 本機儲存：API Key、歷史記錄、個人詞典、剪貼簿與風格設定均儲存在目前裝置本機。\n• 開啟 Google 雲拼音後，目前全拼編碼（含已開啟的小鶴雙拼轉換結果）會傳送至 Google。\n• 核心功能：支援智慧英文鍵盤、串流與離線語音 AI、霧凇/小鶴中文鍵盤、幫我寫與選取改寫、問AI、弧形快譯與智慧剪貼簿。"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

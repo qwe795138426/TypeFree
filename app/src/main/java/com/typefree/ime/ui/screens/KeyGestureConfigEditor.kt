@@ -5,6 +5,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.pointerInput
+import com.typefree.ime.ime.KeyFlick
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -324,8 +328,8 @@ object KeyGestureConfigCodec {
         else -> NONE_BINDING_SPEC
     }
 
-    private fun coreDefault(isChinese: Boolean = true): KeyGestureProfile =
-        KeyGestureConfig.defaultProfile(isChinese = isChinese, showNumberRow = false)
+    private fun coreDefault(isChinese: Boolean, classic: Boolean, direct: Boolean): KeyGestureProfile =
+        KeyGestureConfig.qwertyPreset(isChinese, classic, direct)
 
     private fun coreT9Default(): T9KeyGestureProfile =
         KeyGestureConfig.defaultT9Profile()
@@ -364,19 +368,19 @@ object KeyGestureConfigCodec {
 
     fun defaultLongPressMap(): Map<Char, KeyGestureBindingSpec> = defaultProfile().longPress
 
-    fun defaultProfile(isChinese: Boolean = true): KeyGestureProfileSpec =
-        fromCoreProfile(coreDefault(isChinese))
+    fun defaultProfile(isChinese: Boolean = true, classic: Boolean = true, direct: Boolean = false): KeyGestureProfileSpec =
+        fromCoreProfile(coreDefault(isChinese, classic, direct))
 
-    fun fromJsonOrDefault(rawJson: String, isChinese: Boolean = true): KeyGestureProfileSpec {
-        return fromCoreProfile(KeyGestureConfig.fromJson(rawJson, coreDefault(isChinese)))
+    fun fromJsonOrDefault(rawJson: String, isChinese: Boolean = true, classic: Boolean = true, direct: Boolean = false): KeyGestureProfileSpec {
+        return fromCoreProfile(KeyGestureConfig.fromJson(rawJson, coreDefault(isChinese, classic, direct)))
     }
 
     fun toJson(profile: KeyGestureProfileSpec): String {
         return KeyGestureConfig.toJson(toCoreProfile(profile))
     }
 
-    fun toDeltaJson(profile: KeyGestureProfileSpec, isChinese: Boolean = true): String {
-        val baseline = defaultProfile(isChinese)
+    fun toDeltaJson(profile: KeyGestureProfileSpec, isChinese: Boolean = true, classic: Boolean = true, direct: Boolean = false): String {
+        val baseline = defaultProfile(isChinese, classic, direct)
         val diffSwipe = LinkedHashMap<Char, KeyGestureBinding>()
         val diffLong = LinkedHashMap<Char, KeyGestureBinding>()
         val diffDown = LinkedHashMap<Char, KeyGestureBinding>()
@@ -440,8 +444,8 @@ object KeyGestureConfigCodec {
             profile.longPress[keyChar].normalizedForDiff() != defaults.longPress[keyChar].normalizedForDiff()
     }
 
-    fun isCustomized(profile: KeyGestureProfileSpec, isChinese: Boolean = true): Boolean {
-        val def = defaultProfile(isChinese)
+    fun isCustomized(profile: KeyGestureProfileSpec, isChinese: Boolean = true, classic: Boolean = true, direct: Boolean = false): Boolean {
+        val def = defaultProfile(isChinese, classic, direct)
         return ALL_QWERTY_EDITABLE_KEYS.any { ch -> isKeyGestureCustomized(profile, def, ch) }
     }
 
@@ -890,14 +894,19 @@ fun KeyGestureCustomizerCard(
         mutableStateOf(settings.lastQwertyIsChinese)
     }
 
-    val qwertyProfile = remember(settings.customKeyGesturesJson, previewChineseDefaults) {
-        KeyGestureConfigCodec.fromJsonOrDefault(settings.customKeyGesturesJson, isChinese = previewChineseDefaults)
+    val classic = settings.classicChineseSwipeUp
+    val direct = !classic && !settings.everydayChineseSwipeUp
+    var trying by remember(keyboardModeTab) { mutableStateOf(false) }
+    var tryResult by remember(trying, previewChineseDefaults, classic, direct) { mutableStateOf("") }
+    val cancelledText = tr("已取消", "Cancelled", "已取消")
+    val qwertyProfile = remember(settings.customKeyGesturesJson, previewChineseDefaults, classic, direct) {
+        KeyGestureConfigCodec.fromJsonOrDefault(settings.customKeyGesturesJson, isChinese = previewChineseDefaults, classic = classic, direct = direct)
     }
-    val qwertyDefaults = remember(previewChineseDefaults) {
-        KeyGestureConfigCodec.defaultProfile(isChinese = previewChineseDefaults)
+    val qwertyDefaults = remember(previewChineseDefaults, classic, direct) {
+        KeyGestureConfigCodec.defaultProfile(isChinese = previewChineseDefaults, classic = classic, direct = direct)
     }
-    val hasQwertyChanges = remember(qwertyProfile, previewChineseDefaults) {
-        KeyGestureConfigCodec.isCustomized(qwertyProfile, isChinese = previewChineseDefaults)
+    val hasQwertyChanges = remember(qwertyProfile, previewChineseDefaults, classic, direct) {
+        KeyGestureConfigCodec.isCustomized(qwertyProfile, isChinese = previewChineseDefaults, classic = classic, direct = direct)
     }
     val hasSpaceAdjacentChanges = settings.hasCustomSpaceAdjacentSymbols()
     val hasQwertyTabChanges = hasQwertyChanges || hasSpaceAdjacentChanges
@@ -1181,10 +1190,43 @@ fun KeyGestureCustomizerCard(
                     modifier = Modifier.fillMaxWidth(),
                     compact = true
                 )
+                Text(tr("26 键上滑布局", "Swipe-up layout", "26 鍵上滑配置"), style = MaterialTheme.typography.labelMedium)
+                SpringSegmentedControl(
+                    options = listOf(tr("直滑", "Direct", "直滑"), tr("常用", "Everyday", "常用"), tr("原版", "Original", "原版")),
+                    selectedIndex = if (classic) 2 else if (direct) 0 else 1,
+                    onSelect = { index -> repository.updateSettings {
+                        it.copy(classicChineseSwipeUp = index == 2, everydayChineseSwipeUp = index == 1)
+                    } },
+                    modifier = Modifier.fillMaxWidth(),
+                    compact = true
+                )
+                Text(
+                    text = if (direct) tr("首排上滑输入 1–0，其他字母上滑输入符号。滑回取消，松手确认。自定义按键优先。",
+                        "Flick Q–P for 1–0, other letters for symbols. Release to insert or slide back to cancel. Custom keys win.",
+                        "首排上滑輸入 1–0，其他字母上滑輸入符號。滑回取消，放開確認。自訂按鍵優先。")
+                    else tr("沿用英文原版布局。点下方按键可单独修改。", "English retains its original layout. Tap a key below to edit it.", "沿用英文原版配置。點下方按鍵可單獨修改。"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            // Gesture Legend
-            Row(
+            if (keyboardModeTab == 0) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = if (!trying) tr("点字母改键，或先试滑", "Tap to edit or try a flick", "點字母改鍵，或先試滑")
+                            else tryResult.ifEmpty { tr("在下方字母上滑，不会上屏", "Flick a letter. Preview only.", "在下方字母上滑，不會上屏") },
+                        modifier = Modifier.weight(1f),
+                        style = if (trying && tryResult.isNotEmpty()) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodySmall,
+                        color = if (trying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    TextButton(onClick = { trying = !trying }) {
+                        Text(if (trying) tr("结束试滑", "Done", "結束試滑") else tr("试滑", "Try", "試滑"))
+                    }
+                }
+            }
+            if (!trying) Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1273,7 +1315,31 @@ fun KeyGestureCustomizerCard(
                                                 .weight(1f)
                                                 .height(54.dp)
                                                 .clip(RoundedCornerShape(8.dp))
-                                                .clickable { editingQwertyKey = ch },
+                                                .then(if (!trying) Modifier.clickable { editingQwertyKey = ch } else
+                                                    Modifier.pointerInput(ch, swipeUpSpec, swipeDownSpec, appLang) {
+                                                        awaitEachGesture {
+                                                            val start = awaitFirstDown()
+                                                            start.consume()
+                                                            val letter = ch.uppercaseChar().toString()
+                                                            tryResult = letter
+                                                            val gesture = KeyFlick(size.height.toFloat(), density,
+                                                                swipeUpSpec.type != KeyGestureActionKind.NONE,
+                                                                swipeDownSpec.type != KeyGestureActionKind.NONE)
+                                                            while (true) {
+                                                                val change = awaitPointerEvent().changes.firstOrNull { it.id == start.id } ?: break
+                                                                val delta = change.position - start.position
+                                                                val phase = gesture.move(delta.x, delta.y, change.uptimeMillis - start.uptimeMillis)
+                                                                tryResult = when (phase) {
+                                                                    KeyFlick.Phase.TAP -> letter
+                                                                    KeyFlick.Phase.UP -> letter + " ↑  " + localizedPreviewKeycapBadge(swipeUpSpec, appLang)
+                                                                    KeyFlick.Phase.DOWN -> letter + " ↓  " + localizedPreviewKeycapBadge(swipeDownSpec, appLang)
+                                                                    KeyFlick.Phase.CANCELLED -> cancelledText
+                                                                }
+                                                                change.consume()
+                                                                if (!change.pressed) break
+                                                            }
+                                                        }
+                                                    }),
                                             shape = RoundedCornerShape(8.dp),
                                             color = if (isKeyModified) {
                                                 MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
@@ -1298,8 +1364,8 @@ fun KeyGestureCustomizerCard(
                                             ) {
                                                 Text(
                                                     text = localizedPreviewKeycapBadge(swipeUpSpec, appLang),
-                                                    fontSize = 7.5.sp,
-                                                    lineHeight = 9.sp,
+                                                    fontSize = 12.sp,
+                                                    lineHeight = 14.sp,
                                                     color = MaterialTheme.colorScheme.primary,
                                                     fontWeight = FontWeight.SemiBold,
                                                     maxLines = 1,
@@ -1312,7 +1378,9 @@ fun KeyGestureCustomizerCard(
                                                     fontWeight = FontWeight.Bold,
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
-                                                val bottomSummary = if (swipeDownSpec.type != KeyGestureActionKind.NONE) {
+                                                val bottomSummary = if (trying || (longSpec == swipeUpSpec && swipeDownSpec.type == KeyGestureActionKind.NONE)) {
+                                                    ""
+                                                } else if (swipeDownSpec.type != KeyGestureActionKind.NONE) {
                                                     "↓${localizedPreviewKeycapBadge(swipeDownSpec, appLang)}"
                                                 } else {
                                                     localizedPreviewKeycapBadge(longSpec, appLang)
@@ -1976,8 +2044,8 @@ fun KeyGestureCustomizerCard(
                     longPress = updatedLong,
                     swipeDown = updatedDown
                 )
-                val newJson = if (KeyGestureConfigCodec.isCustomized(updatedProfile, isChinese = previewChineseDefaults)) {
-                    KeyGestureConfigCodec.toDeltaJson(updatedProfile, isChinese = previewChineseDefaults)
+                val newJson = if (KeyGestureConfigCodec.isCustomized(updatedProfile, isChinese = previewChineseDefaults, classic = classic, direct = direct)) {
+                    KeyGestureConfigCodec.toDeltaJson(updatedProfile, isChinese = previewChineseDefaults, classic = classic, direct = direct)
                 } else {
                     ""
                 }
@@ -2064,8 +2132,8 @@ fun KeyGestureCustomizerCard(
                     longPress = updatedLong,
                     swipeDown = updatedDown
                 )
-                val newJson = if (KeyGestureConfigCodec.isCustomized(updatedProfile, isChinese = previewChineseDefaults)) {
-                    KeyGestureConfigCodec.toDeltaJson(updatedProfile, isChinese = previewChineseDefaults)
+                val newJson = if (KeyGestureConfigCodec.isCustomized(updatedProfile, isChinese = previewChineseDefaults, classic = classic, direct = direct)) {
+                    KeyGestureConfigCodec.toDeltaJson(updatedProfile, isChinese = previewChineseDefaults, classic = classic, direct = direct)
                 } else {
                     ""
                 }
@@ -3653,6 +3721,23 @@ private fun buildKeyGestureBindingSpec(
 }
 
 @Composable
+private fun GestureSymbolButton(label: String, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+    val colors = MaterialTheme.colorScheme
+    TextButton(
+        onClick = onClick,
+        modifier = modifier.heightIn(min = 44.dp),
+        shape = RoundedCornerShape(8.dp),
+        contentPadding = PaddingValues(0.dp),
+        colors = ButtonDefaults.textButtonColors(
+            containerColor = if (selected) colors.secondaryContainer else Color.Transparent,
+            contentColor = if (selected) colors.onSecondaryContainer else colors.onSurface
+        )
+    ) {
+        Text(label, style = MaterialTheme.typography.titleMedium, maxLines = 1)
+    }
+}
+
+@Composable
 private fun KeyGestureBindingEditorBody(
     isT9: Boolean,
     keyChar: Char,
@@ -3743,10 +3828,11 @@ private fun KeyGestureBindingEditorBody(
                 label = { Text(tr("输出符号或文本", "Symbol or Text", "輸出符號或文字")) },
                 placeholder = { Text(tr("如：：“、→、#、@", "e.g. ->, #, @, “…", "如：：“、→、#、@")) }
             )
-            val presetChips = listOf(
+            val commonSymbols = listOf("？", "！", "、", "：", "；", "~", "@", "#", "%", "&", "+", "-", "=", "_", "/")
+            val presetChips = commonSymbols.map { Triple(it, it, it) } + listOf(
                 Triple("Tab", "\t", "Tab"),
                 Triple(
-                    tr("全角空格", "Full-Width Space", "全形空白"),
+                    tr("全角", "FW", "全形"),
                     "\u3000",
                     tr("全角", "FW", "全形")
                 ),
@@ -3756,19 +3842,18 @@ private fun KeyGestureBindingEditorBody(
             )
             AlignedSelectionGrid(
                 items = presetChips,
-                columns = 3,
+                columns = 5,
                 horizontalSpacing = 6.dp,
                 verticalSpacing = 6.dp
             ) { (presetLbl, presetVal, defaultBadge), itemModifier ->
-                AlignedOptionTile(
+                GestureSymbolButton(
                     label = presetLbl,
                     selected = activeText == presetVal,
                     onClick = {
                         onTextChange(presetVal)
                         onLabelChange(defaultBadge.take(4))
                     },
-                    modifier = itemModifier,
-                    minHeight = 34.dp
+                    modifier = itemModifier
                 )
             }
             OutlinedTextField(
@@ -3810,6 +3895,23 @@ private fun KeyGestureBindingEditorBody(
                     shape = RoundedCornerShape(10.dp),
                     label = { Text(tr("右符号", "Right", "右符號")) },
                     placeholder = { Text(tr("如 」", "e.g. ]", "如 」")) }
+                )
+            }
+            AlignedSelectionGrid(
+                items = listOf("“”", "（）", "【】", "《》", "「」", "『』", "()", "[]", "{}", "<>"),
+                columns = 5,
+                horizontalSpacing = 6.dp,
+                verticalSpacing = 6.dp
+            ) { pair, cell ->
+                GestureSymbolButton(
+                    label = pair,
+                    selected = activeText == pair.take(1) && activeRight == pair.takeLast(1),
+                    onClick = {
+                        onTextChange(pair.take(1))
+                        onRightChange(pair.takeLast(1))
+                        onLabelChange(pair)
+                    },
+                    modifier = cell
                 )
             }
             OutlinedTextField(

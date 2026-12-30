@@ -3,10 +3,7 @@ package com.typefree.ime.ime
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
+import com.typefree.ime.ui.components.PanelMotion
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -159,8 +156,8 @@ fun KeyboardToolPanel(
     ) {
         AnimatedVisibility(
             visible = uiState.isToolPanelSchemeExpanded,
-            enter = fadeIn(tween(120)) + expandVertically(tween(140)),
-            exit = fadeOut(tween(100)) + shrinkVertically(tween(120))
+            enter = PanelMotion.enter,
+            exit = PanelMotion.exit
         ) {
             ToolPanelSchemeQuickStrip(
                 activeScheme = uiState.activeInputScheme,

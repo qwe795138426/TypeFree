@@ -149,8 +149,7 @@ class EmojiSuggestionEngine {
         if (firstText.isEmpty() || firstText.length > MAX_EXACT_KEYWORD_LEN) return emptyList()
         if (PredictionStore.isPunctuationOrSymbolOnly(firstText)) return emptyList()
 
-        val rawHits = ArrayList<String>(limit * 2)
-        rawHits.addAll(lookupExact(firstText))
+        var rawHits = lookupExact(firstText)
 
         if (rawHits.isEmpty() && firstText.length <= 4 && candidates.size >= 2) {
             val secondText = candidates[1].text.trim()
@@ -159,7 +158,7 @@ class EmojiSuggestionEngine {
                 secondText.length in 2..MAX_EXACT_KEYWORD_LEN &&
                 !PredictionStore.isPunctuationOrSymbolOnly(secondText)
             ) {
-                rawHits.addAll(lookupExact(secondText))
+                rawHits = lookupExact(secondText)
             }
         }
         if (rawHits.isEmpty()) return emptyList()

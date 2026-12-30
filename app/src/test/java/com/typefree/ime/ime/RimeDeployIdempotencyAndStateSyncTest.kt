@@ -38,8 +38,10 @@ class RimeDeployIdempotencyAndStateSyncTest {
 
         override fun initialize(sharedDataDir: String, userDataDir: String): Boolean = true
 
+        var rejectNext = false
         override fun deploy(primarySchemaId: String): Boolean {
             deployCalls++
+            if (rejectNext) { rejectNext = false; return false }
             if (primarySchemaId.isNotBlank()) {
                 activeSchemaId = primarySchemaId
                 deployedHistory.add(primarySchemaId)
@@ -257,6 +259,40 @@ class RimeDeployIdempotencyAndStateSyncTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    @Test fun sogouPacksAreIndependentAndFailedDeploymentRollsBack() = runBlocking {
+        val root = Files.createTempDirectory("sogou_packs_").toFile()
+        try {
+            val bridge = TrackingStubRimeClient(isNativeLoaded = true)
+            val dm = RimeDataManager(File(root, "shared"), File(root, "user"), bridge)
+            val scheme = InputScheme.RIME_DOUBLE_PINYIN_FLYPY
+            val layout = DoublePinyinLayout.FLYPY
+            val packs = com.typefree.ime.ime.engine.SogouPack.entries
+            val custom = File(dm.sharedDir, "cn_dicts/user_personal.dict.yaml")
+            custom.parentFile!!.mkdirs()
+            custom.writeText("---\nname: cn_dicts/user_personal\n...\n自选\tzi xuan\t2\n")
+            for (pack in packs) {
+                assertEquals("pinyin.sogou.com", pack.url.host)
+                assertTrue(pack.url.isHttps)
+                assertEquals(pack.title, pack.url.queryParameter("name"))
+                val yaml = "---\nname: "+pack.table+"\n...\n键盘\tjian pan\t10\n"
+                val state = dm.changeSogouPack(pack, yaml, scheme, layout)
+                assertEquals("double_pinyin_flypy", state.activeSchemaId)
+                assertTrue(dm.hasSogouPack(pack))
+                assertTrue(File(dm.sharedDir, "rime_ice.dict.yaml").readText().contains(pack.table))
+            }
+            val first = packs.first()
+            bridge.rejectNext = true
+            assertTrue(runCatching { dm.changeSogouPack(first, null, scheme, layout) }.isFailure)
+            assertTrue(dm.hasSogouPack(first))
+            dm.changeSogouPack(first, null, scheme, layout)
+            assertFalse(dm.hasSogouPack(first))
+            assertTrue(packs.drop(1).all(dm::hasSogouPack))
+            assertEquals(listOf("personal"), dm.listPinyinUserDicts())
+            assertTrue(custom.readText().contains("自选"))
+            assertTrue(runCatching { first.fetch(com.typefree.core.offline.OfflineMode.OFFLINE_ONLY) }.exceptionOrNull() is IllegalStateException)
+        } finally { root.deleteRecursively() }
     }
 
     @Test

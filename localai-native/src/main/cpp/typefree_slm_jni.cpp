@@ -265,7 +265,10 @@ jobject make_generate_stats(
     }
 
     jstring j_text = utf8_to_jstring(env, text);
+    if (j_text == nullptr) return nullptr;
     jstring j_err = error_message.empty() ? nullptr : utf8_to_jstring(env, error_message);
+
+    if (!error_message.empty() && j_err == nullptr) return nullptr;
 
     jobject obj = env->NewObject(
             cls,
@@ -277,7 +280,7 @@ jobject make_generate_stats(
             static_cast<jboolean>(aborted ? JNI_TRUE : JNI_FALSE),
             j_err);
 
-    if (j_text != nullptr) env->DeleteLocalRef(j_text);
+    env->DeleteLocalRef(j_text);
     if (j_err != nullptr) env->DeleteLocalRef(j_err);
     env->DeleteLocalRef(cls);
     return obj;
@@ -476,7 +479,9 @@ Java_com_typefree_pro_localai_LlamaNativeBridge_nativeLoadModel(
         jint n_threads_j,
         jboolean use_mmap_j) {
     const std::string model_path = jstring_to_utf8(env, model_path_j);
+    if (env->ExceptionCheck()) return 0;
     const std::string lora_path = jstring_to_utf8(env, lora_path_j);
+    if (env->ExceptionCheck()) return 0;
 
     if (model_path.empty()) {
         LOGE("nativeLoadModel: modelPath is empty");
@@ -621,8 +626,11 @@ Java_com_typefree_pro_localai_LlamaNativeBridge_nativeGenerate(
     const bool allow_prefix_cache = (allow_prefix_cache_j == JNI_TRUE) &&
                                     (session->lora == nullptr || req_lora_scale > 1e-4f);
     const std::string sys = jstring_to_utf8(env, system_prompt_j);
+    if (env->ExceptionCheck()) return nullptr;
     const std::string usr = jstring_to_utf8(env, user_prompt_j);
+    if (env->ExceptionCheck()) return nullptr;
     const std::string gbnf_grammar = jstring_to_utf8(env, gbnf_grammar_j);
+    if (env->ExceptionCheck()) return nullptr;
 
     const std::string prompt = format_prompt_for_family(session->prompt_family, sys, usr);
 
@@ -657,10 +665,10 @@ Java_com_typefree_pro_localai_LlamaNativeBridge_nativeGenerate(
     jmethodID on_token_mid = nullptr;
     if (callback != nullptr) {
         jclass cb_cls = env->GetObjectClass(callback);
-        if (cb_cls != nullptr) {
-            on_token_mid = env->GetMethodID(cb_cls, "onToken", "(Ljava/lang/String;)V");
-            env->DeleteLocalRef(cb_cls);
-        }
+        if (cb_cls == nullptr) return nullptr;
+        on_token_mid = env->GetMethodID(cb_cls, "onToken", "(Ljava/lang/String;)V");
+        env->DeleteLocalRef(cb_cls);
+        if (on_token_mid == nullptr) return nullptr;
     }
 
     // Reusable batch for chunked prefill and single-token decode.
@@ -855,7 +863,6 @@ Java_com_typefree_pro_localai_LlamaNativeBridge_nativeGenerate(
                         env->DeleteLocalRef(j_chunk);
                     }
                     if (env->ExceptionCheck()) {
-                        env->ExceptionClear();
                         aborted = true;
                         break;
                     }
@@ -901,15 +908,14 @@ Java_com_typefree_pro_localai_LlamaNativeBridge_nativeGenerate(
                 env->CallVoidMethod(callback, on_token_mid, j_chunk);
                 env->DeleteLocalRef(j_chunk);
             }
-            if (env->ExceptionCheck()) {
-                env->ExceptionClear();
-            }
         }
         utf8_pending.clear();
     }
 
     llama_sampler_free(smpl);
     llama_batch_free(batch);
+    // Propagate token callback / allocation failures only after native cleanup.
+    if (env->ExceptionCheck()) return nullptr;
 
     const int64_t total_ms = std::max<int64_t>(1, elapsed_ms());
     if (ttft_ms == 0 && generated_tokens > 0) {

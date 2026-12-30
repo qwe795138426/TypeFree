@@ -415,6 +415,17 @@ class AutoLearnEnglishAndTempPhraseTest {
             assertEquals("我认可", pyCands[0])
             assertEquals("WorkBuddy", pyCands[1])
 
+            // Changing privacy during mixed English composition must hide learned words immediately.
+            var privateMode = false
+            tigerCoord.setSnippetContextProviders({ "" }, { privateMode })
+            tigerCoord.quoteGuideMode.enterWithMixedBuffer("Wor")
+            fun personalVisible() = tigerCoord.quoteGuideMode.currentCandidates().any { it.commitText == "WorkBuddy" }
+            assertTrue(personalVisible())
+            privateMode = true
+            assertFalse(personalVisible())
+            tigerCoord.setSnippetContextProviders({ "" }, { error("editor unavailable") })
+            assertFalse(personalVisible())
+
             // 6. Tombstone deletion blocks future recall and re-learning
             assertTrue(enStore.removeAndTombstoneWord("WorkBuddy"))
             assertTrue(enStore.suggestWords("wor").isEmpty())

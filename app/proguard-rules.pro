@@ -43,6 +43,10 @@
 # Keep Sherpa-ONNX JNI classes (bundled AAR proguard.txt is empty)
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 
+# R5: ART rejected the optimized QWERTY composable (float used in if-eqz).
+# Keep only this file facade out of R8 transformations.
+-keep class com.typefree.ime.ime.BuiltInQwertyKeyboardKt { *; }
+
 # Keep cross-process AIDL interfaces and Parcelables for :local_ai service
 -keep class com.typefree.ime.localai.AsrParams { *; }
 -keep class com.typefree.ime.localai.GenRequest { *; }

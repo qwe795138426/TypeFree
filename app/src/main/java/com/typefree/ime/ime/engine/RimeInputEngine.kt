@@ -6,6 +6,8 @@ import com.typefree.core.ime.profile.SchemaArchetype
 import com.typefree.ime.data.DoublePinyinLayout
 import com.typefree.ime.data.InputScheme
 import com.typefree.ime.data.SnippetEntry
+import com.typefree.ime.ime.FlypyHint
+import com.typefree.ime.ime.FlypyHints
 import com.typefree.ime.ime.flypy.FlypyCandidate
 import com.typefree.rime.RimeBridge
 import com.typefree.rime.RimeContextSnapshot
@@ -52,6 +54,7 @@ class RimeInputEngine(
     )
 
     private var normalizedSnippets: List<SnippetEntry> = emptyList()
+    private var clipboardAliases: Set<String> = emptySet()
     private var currentRawCode: String = ""
     private var currentMaxCandidates: Int = DEFAULT_PAGE_SIZE
     private var t9PendingCommittedPrefix: String = ""
@@ -84,6 +87,18 @@ class RimeInputEngine(
 
     var isFixedCandidateOrder: Boolean = false
         private set
+
+    private val recentSelections = RecentSelections()
+    // null = native order, otherwise each displayed item has a native index or -1.
+    private var nativeIndices: IntArray? = null
+    private fun rankingKey(): String? {
+        if (isIncognito || isFixedCandidateOrder || isTemporaryXiaoheShuangpinActive ||
+            (inputScheme != InputScheme.RIME_PINYIN && inputScheme != InputScheme.RIME_DOUBLE_PINYIN_FLYPY) ||
+            currentRawCode.length !in 2..40 || currentRawCode.any { it !in 'a'..'z' } ||
+            lastRimePreedit.any { it in '\u3400'..'\u9fff' }
+        ) return null
+        return "${inputScheme.name}:${doublePinyinLayout.name}:$currentRawCode"
+    }
 
     private val _state = MutableStateFlow(EngineState())
     override val state: StateFlow<EngineState> = _state.asStateFlow()
@@ -225,7 +240,10 @@ class RimeInputEngine(
     }
 
     override fun updateSnippets(snippets: List<SnippetEntry>, nowMillis: Long) {
-        normalizedSnippets = CandidateMerger.normalizeSnippets(snippets)
+        normalizedSnippets = CandidateMerger.indexSnippets(snippets)
+        clipboardAliases = normalizedSnippets.asSequence()
+            .filter { "{{clipboard}}" in it.content || "{{clipboard_or_last}}" in it.content }
+            .map { it.flypyCode.removePrefix("/") }.filter { it.isNotEmpty() }.toSet()
         if (currentRawCode.isNotEmpty()) {
             syncState(nowMillis)
         }
@@ -256,6 +274,7 @@ class RimeInputEngine(
 
     override fun setIncognitoMode(incognito: Boolean) {
         isIncognito = incognito
+        if (incognito) recentSelections.clear()
         if (isTemporaryXiaoheShuangpinActive) {
             rimeBridge.setOption("_temp_incognito", incognito)
         }
@@ -315,28 +334,21 @@ class RimeInputEngine(
             return EngineResult.Commit(finalOut, remainComposing = false)
         }
         if (!currentRawCode.startsWith(";") && !currentRawCode.startsWith("/")) {
-            val dynCmds = CandidateMerger.dynamicCommandCandidates(currentRawCode)
-            val prefixCount = CandidateMerger.exactSnippetsForCode(
-                code = currentRawCode,
-                normalizedSnippets = normalizedSnippets,
-                allowSlashAlias = inlineSnippetCandidatesEnabled || dynCmds.isNotEmpty(),
-                clipboardText = safeClipboardText(),
-                incognito = isIncognito,
-                lastCommittedText = lastCommittedText
-            ).size +
-                dynCmds.size +
-                cands.subList(0, index).count { it.isPersonalEnglish }
-            val rimeIdx = index - prefixCount
+            // T9 syncState exposes native candidates directly, without inline snippet prefixes.
+            val rimeIdx = if (isT9Mode) index else nativeIndices?.let { it.getOrNull(index) ?: -1 } ?: index
             if (rimeIdx >= 0) {
                 val committed = rimeBridge.selectCandidate(rimeIdx)
-                val afterCtx = rimeBridge.getContext(currentMaxCandidates)
-                if (committed == null && afterCtx.rawInput.isNotEmpty() && afterCtx.candidates.isNotEmpty()) {
+                val afterCtx = if (committed == null) rimeBridge.getContext(currentMaxCandidates) else null
+                if (afterCtx != null && afterCtx.rawInput.isNotEmpty() && afterCtx.candidates.isNotEmpty()) {
                     // Partial segment selection in multi-syllable composition: stay composing remaining syllables
                     currentRawCode = afterCtx.rawInput
                     syncState(preloadedCtx = afterCtx)
                     return EngineResult.Consumed
                 }
                 val finalOut = t9PendingCommittedPrefix + (committed?.takeIf { it.isNotEmpty() } ?: picked.text)
+                if (committed == picked.text && rimeIdx > 0) {
+                    rankingKey()?.let { recentSelections.record(it, picked.text) }
+                }
                 clear()
                 lastCommittedText = finalOut
                 return EngineResult.Commit(finalOut, remainComposing = false)
@@ -349,8 +361,14 @@ class RimeInputEngine(
         return EngineResult.Commit(finalOut, remainComposing = false, cursorLeftOffset = leftOffset)
     }
 
-    private fun safeClipboardText(): String =
-        if (isIncognito) "" else runCatching { clipboardReader() }.getOrDefault("")
+    private fun safeClipboardText(code: String = currentRawCode): String {
+        if (isIncognito) return ""
+        // Normal pinyin must not cross the clipboard IPC boundary on every keystroke.
+        // Slash commands can expand their own templates; ordinary codes need an exact alias.
+        if (!code.startsWith("/") && (code !in clipboardAliases ||
+                (!inlineSnippetCandidatesEnabled && CandidateMerger.dynamicCommandCandidates(code).isEmpty()))) return ""
+        return runCatching { clipboardReader() }.getOrDefault("")
+    }
 
     /**
      * Locks the leading unlocked T9 digit span into an explicit Pinyin syllable (e.g. `64426` + `"mi"` -> `"mi'426"`).
@@ -419,7 +437,31 @@ class RimeInputEngine(
         return EngineResult.Consumed
     }
 
+    /** User-directed retry of an empty code. Do not feed the editor or change native candidate indices. */
+    internal fun retryNeighbor(hint: FlypyHint): Boolean {
+        if (isIncognito || isTemporaryXiaoheShuangpinActive ||
+            inputScheme != InputScheme.RIME_DOUBLE_PINYIN_FLYPY || doublePinyinLayout != DoublePinyinLayout.FLYPY ||
+            rimeBridge.activeSchemaId != "double_pinyin_flypy" || currentRawCode != hint.original ||
+            _state.value.candidates.isNotEmpty() || hint !in FlypyHints.neighbors(currentRawCode, hint.session)
+        ) return false
+        val before = rimeBridge.getContext(1)
+        if (before.rawInput != currentRawCode || before.candidates.isNotEmpty() ||
+            before.preedit.any { it !in 'a'..'z' && it != '\'' && it != ' ' }) return false
+        rimeBridge.clearComposition()
+        val retry = rimeBridge.processKeyText(hint.replacement)
+        if (retry.rawInput != hint.replacement || retry.candidates.isEmpty()) {
+            // The bundled syllable list is a hint, not an authority over the user's schema.
+            rimeBridge.clearComposition()
+            rimeBridge.processKeyText(currentRawCode)
+            return false
+        }
+        currentRawCode = hint.replacement
+        syncState(preloadedCtx = retry)
+        return true
+    }
+
     override fun clear() {
+        nativeIndices = null
         val wasComposing = currentRawCode.isNotEmpty() || t9PendingCommittedPrefix.isNotEmpty()
         currentRawCode = ""
         resetT9TransientState()
@@ -634,7 +676,7 @@ class RimeInputEngine(
                 lastCommittedText = lastCommittedText,
                 nowMillis = nowMillis,
                 includeBuiltInQuickSymbols = true,
-                clipboardText = safeClipboardText(),
+                clipboardText = safeClipboardText(nextCode),
                 incognito = isIncognito
             )
             val hasMoreSnippet = CandidateMerger.hasCustomSnippetContinuation(nextCode, normalizedSnippets)
@@ -1149,9 +1191,10 @@ class RimeInputEngine(
 
         val rimeCtx = preloadedCtx ?: rimeBridge.getContext(currentMaxCandidates)
         lastRimePreedit = rimeCtx.preedit
-        val engineCands = rimeCtx.candidates.map { rc ->
+        val native = rimeCtx.candidates.map { rc ->
             FlypyCandidate(text = rc.text, codeHint = rc.comment)
         }
+        val engineCands = rankingKey()?.let { recentSelections.rank(it, native) } ?: native
         val merged = CandidateMerger.mergeCandidates(
             rawCode = currentRawCode,
             engineCandidates = engineCands,
@@ -1165,7 +1208,7 @@ class RimeInputEngine(
             allowSemanticSnippetCandidates = allowsSemanticSnippetSuggestions()
         )
         val finalCandidates = if (
-            !isT9Mode &&
+            !isIncognito && !isT9Mode &&
             currentRawCode.length >= 3 &&
             currentRawCode.all { it in 'a'..'z' }
         ) {
@@ -1191,6 +1234,15 @@ class RimeInputEngine(
             }
         } else {
             merged
+        }
+        // Normal typing needs no identity lookup. Build the index only after an
+        // insertion, deduplication or reorder actually changed the list.
+        if (finalCandidates === native) {
+            nativeIndices = null
+        } else {
+            val indices = java.util.IdentityHashMap<FlypyCandidate, Int>(native.size)
+            native.forEachIndexed { index, item -> indices[item] = index }
+            nativeIndices = IntArray(finalCandidates.size) { indices[finalCandidates[it]] ?: -1 }
         }
         val preeditStr = rimeCtx.preedit.ifEmpty { currentRawCode }
         _state.value = EngineState(

@@ -16,8 +16,10 @@ import androidx.core.content.ContextCompat
 import com.typefree.ime.data.HistoryRetention
 import com.typefree.ime.diagnostics.ImeDiagnosticLogger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -58,7 +60,7 @@ class WavAudioRecorder private constructor(
 
     private var recordingJob: Job? = null
     private var audioRecord: AudioRecord? = null
-    private var activeAudioFocusRequest: AudioFocusRequest? = null
+    @Volatile private var activeAudioFocusRequest: AudioFocusRequest? = null
     private val recordingActive = AtomicBoolean(false)
     private val focusLossHandled = AtomicBoolean(false)
 
@@ -176,12 +178,14 @@ class WavAudioRecorder private constructor(
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        lateinit var req: AudioFocusRequest
+        req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(attrs)
             .setAcceptsDelayedFocusGain(false)
             .setWillPauseWhenDucked(true)
             .setOnAudioFocusChangeListener { focusChange ->
-                handleAudioFocusChange(focusChange)
+                // Android can deliver a callback queued for a previous recording.
+                if (activeAudioFocusRequest === req) handleAudioFocusChange(focusChange)
             }
             .build()
 
@@ -746,6 +750,17 @@ class WavAudioRecorder private constructor(
         }
     }
 
+    internal fun cancelOnServiceDestroy(scope: CoroutineScope, pendingCapture: Job? = null) {
+        // Enter the protected block before onDestroy cancels the scope. The child stays
+        // attached to the service job, and cancelRecording still does all cleanup on IO.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            withContext(NonCancellable) {
+                pendingCapture?.join()
+                cancelRecording()
+            }
+        }
+    }
+
     suspend fun cancelRecording() = withContext(Dispatchers.IO) {
         recordingActive.set(false)
         val job = recordingJob
@@ -816,6 +831,8 @@ class WavAudioRecorder private constructor(
         private const val SOFT_KNEE_START = 22000.0
         const val BAR_COUNT = 24
 
+        internal fun forIme(context: Context, scratch: File): WavAudioRecorder = WavAudioRecorder(context, scratch)
+
         internal fun createForTesting(outputFile: File): WavAudioRecorder =
             WavAudioRecorder(context = null, outputFileOverride = outputFile)
 
@@ -829,9 +846,8 @@ class WavAudioRecorder private constructor(
         }
 
         /**
-         * Copies [wavFile] into an isolated `<baseDir>/voice_history/voice_<timestamp>_<uuid8>.wav`
-         * archive file so subsequent recordings into `last_typefree_voice.wav` (from either the IME
-         * or the floating Bubble service) never overwrite historical audio playback files.
+         * Copies [wavFile] into an isolated history file. Neither an IME scratch file
+         * nor the floating bubble's last recording can serve as a permanent history path.
          */
         fun archiveWavForHistory(
             baseDir: File,

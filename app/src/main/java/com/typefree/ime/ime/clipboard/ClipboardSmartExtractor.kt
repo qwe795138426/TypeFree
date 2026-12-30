@@ -136,6 +136,10 @@ object ClipboardSmartExtractor {
         return computed
     }
 
+    // Check before the text is ever admitted to the extraction cache or clipboard history.
+    internal fun containsVerificationCode(text: String): Boolean =
+        OTP_KEYWORDS_REGEX.containsMatchIn(text) && OTP_CANDIDATE_REGEX.containsMatchIn(text)
+
     private fun computeExtractAll(trimmed: String, lang: AppLang): List<SmartClipExtraction> {
         val scanText = if (trimmed.length > MAX_EXTRACT_SCAN_CHARS) {
             trimmed.substring(0, MAX_EXTRACT_SCAN_CHARS)

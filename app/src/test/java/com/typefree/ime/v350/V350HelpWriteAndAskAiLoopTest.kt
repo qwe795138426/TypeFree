@@ -60,7 +60,7 @@ class V350HelpWriteAndAskAiLoopTest {
     /**
      * 模拟可交互的真实 InputConnection，支持完整的 batchEdit、setSelection、commitText、deleteSurroundingText。
      */
-    private class SimulatedEditorInputConnection(initialText: String = "") : InputConnection {
+    internal class SimulatedEditorInputConnection(initialText: String = "") : InputConnection {
         var textBuffer: StringBuilder = StringBuilder(initialText)
         var cursorStart: Int = initialText.length
         var cursorEnd: Int = initialText.length
@@ -417,6 +417,59 @@ class V350HelpWriteAndAskAiLoopTest {
     // =========================================================================
     // 3. 问 AI 卡片全生命周期与 Undo 恢复完整闭环对抗测试
     // =========================================================================
+
+    @Test
+    fun staleAnswersNeverClearNewTextOrReplaceADifferentSelection() {
+        val ic = SimulatedEditorInputConnection("original draft")
+        val card = ImeUiState(
+            tabMode = KeyboardTabMode.VOICE, voiceSubPanel = VoiceSubPanel.ASK_AI_CARD,
+            askAiQuery = "original", askAiAnswer = "answer", askAiFromSelection = true
+        )
+        val host = FullSimulatedImeHost(initialState = card, mockConnection = ic)
+        val controller = VoiceController(host, { error("not recording") }, {}, {})
+        try {
+            // The selection may collapse or move while an answer is pending. Never fall back to replacing the whole draft.
+            controller.commitAskAiAnswerToEditor()
+            ic.setSelection(9, 14)
+            controller.commitAskAiAnswerToEditor()
+            assertEquals("original draft", ic.currentText())
+            assertEquals(null, host.peekTopUndoSnapshot())
+            ic.setSelection(0, 8)
+            controller.commitAskAiAnswerToEditor()
+            assertEquals("answer draft", ic.currentText())
+            assertEquals("original", host.peekTopUndoSnapshot()?.replacedOriginalText)
+
+            host.stateFlow.value = card.copy(askAiQuery = "original draft", askAiFromSelection = false)
+            controller.dismissAskAiAndClearEditor()
+            assertEquals("answer draft", ic.currentText())
+            controller.commitAskAiAnswerToEditor()
+            assertEquals("answer draft", ic.currentText())
+            assertEquals("original", host.peekTopUndoSnapshot()?.replacedOriginalText)
+        } finally { host.dispose() }
+    }
+
+    @Test
+    fun sessionEndClearsVoiceAndCardStateAndMissingConnectionCannotInventUndo() {
+        val host = FullSimulatedImeHost(initialState = ImeUiState(
+            askAiQuery = "draft", askAiAnswer = "answer", isAskAiLoading = true,
+            voiceSubPanel = VoiceSubPanel.ASK_AI_CARD, aiInlineInputBuffer = "instruction",
+            voicePhase = com.typefree.ime.ime.VoicePhase.Processing("test")
+        ))
+        val controller = VoiceController(host, { error("not recording") }, {}, {})
+        try {
+            controller.commitAskAiAnswerToEditor()
+            assertEquals(null, host.peekTopUndoSnapshot())
+            controller.finishEditorSession()
+            with(host.stateFlow.value) {
+                assertEquals("", askAiAnswer)
+                assertEquals("", askAiQuery)
+                assertEquals("", aiInlineInputBuffer)
+                assertFalse(isAskAiLoading)
+                assertEquals(VoiceSubPanel.NONE, voiceSubPanel)
+                assertEquals(com.typefree.ime.ime.VoicePhase.Idle, voicePhase)
+            }
+        } finally { host.dispose() }
+    }
 
     @Test
     fun askAiCard_dismissAndClear_createsCompleteUndoRestorationLoop() {

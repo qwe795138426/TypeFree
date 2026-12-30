@@ -28,7 +28,7 @@ import java.util.Locale
 object CandidateMerger {
 
     val DEFAULT_SEMICOLON_QUICK_SYMBOLS: Map<String, List<String>> = mapOf(
-        ";" to listOf("；", "："),
+        ";" to listOf("；", "：", "？", "！", "、", "……", "——", "～", "·", "@", "#", "/", "%", "+", "="),
         ";q" to listOf("：“"),
         ";w" to listOf("？"),
         ";e" to listOf("（"),
@@ -55,6 +55,20 @@ object CandidateMerger {
         ";n" to listOf("￥"),
         ";m" to listOf("—")
     )
+
+    private class IndexedSnippets(private val entries: List<SnippetEntry>) : AbstractList<SnippetEntry>() {
+        override val size get() = entries.size
+        override fun get(index: Int) = entries[index]
+        val byAlias = entries.filter { it.flypyCode.isNotEmpty() }.groupBy { it.flypyCode.removePrefix("/") }
+        val semantic by lazy {
+            com.typefree.core.context.PersonalContextBus.prepareSemanticSnippets(entries.map { it.toRawPersonalSnippetInput() })
+        }
+    }
+
+    internal fun indexSnippets(snippets: List<SnippetEntry>): List<SnippetEntry> {
+        val normalized = normalizeSnippets(snippets)
+        return if (normalized.isEmpty()) emptyList() else IndexedSnippets(normalized)
+    }
 
     fun normalizeSnippets(snippets: List<SnippetEntry>): List<SnippetEntry> {
         return snippets.mapNotNull { entry ->
@@ -391,7 +405,12 @@ object CandidateMerger {
         if (code.isEmpty()) return emptyList()
         val hasDigits = code.startsWith("/") && code.any { it in '2'..'9' }
         val slashAlias = if (allowSlashAlias && !code.startsWith("/")) "/$code" else null
-        return normalizedSnippets
+        val source = if (normalizedSnippets is IndexedSnippets && !code.startsWith("/")) {
+            // Normalized codes are slash-prefixed; slash/T9 search still uses the complete list.
+            if (!allowSlashAlias) return emptyList()
+            normalizedSnippets.byAlias[code] ?: return emptyList()
+        } else normalizedSnippets
+        return source
             .filter { entry ->
                 entry.flypyCode.isNotEmpty() && (
                     if (code.startsWith("/")) matchesSlashCode(entry.flypyCode, code, exact = true)
@@ -695,6 +714,7 @@ object CandidateMerger {
         }
 
         val dynamic = dynamicCommandCandidates(rawCode, nowMillis)
+        if (normalizedSnippets.isEmpty() && dynamic.isEmpty() && !rawCode.startsWith(";")) return engineCandidates
         val exactSnippets = exactSnippetsForCode(
             code = rawCode,
             normalizedSnippets = normalizedSnippets,
@@ -720,8 +740,8 @@ object CandidateMerger {
             }
             return exactSnippets + repeatList + prefixSnippets
         }
-        val seenTexts = exactSnippets.mapTo(HashSet()) { it.text }
-        val dedupDynamic = dynamic.filter { it.text !in seenTexts }
+        val seenTexts = if (exactSnippets.isEmpty()) emptySet() else exactSnippets.mapTo(HashSet()) { it.text }
+        val dedupDynamic = if (seenTexts.isEmpty()) dynamic else dynamic.filter { it.text !in seenTexts }
         val base = if (engineCandidates.isEmpty() && includeBuiltInQuickSymbols && rawCode.startsWith(";")) {
             DEFAULT_SEMICOLON_QUICK_SYMBOLS[rawCode]?.map { FlypyCandidate(it) }.orEmpty()
         } else {
@@ -731,12 +751,16 @@ object CandidateMerger {
             !incognito &&
             !rawCode.startsWith("/") &&
             !rawCode.startsWith(";") &&
-            base.isNotEmpty() &&
-            normalizedSnippets.isNotEmpty()
+            normalizedSnippets.isNotEmpty() &&
+            (0 until minOf(2, base.size)).any { i ->
+                val word = base[i].text.trim()
+                word.codePointCount(0, word.length) in 2..10
+            }
         ) {
-            val semanticMatches = com.typefree.core.context.PersonalContextBus.matchSemanticCandidatesForTopWords(
-                topCandidateWords = base.take(2).map { it.text },
-                snippets = normalizedSnippets.map { it.toRawPersonalSnippetInput() },
+            val prepared = (normalizedSnippets as? IndexedSnippets)?.semantic
+                ?: com.typefree.core.context.PersonalContextBus.prepareSemanticSnippets(normalizedSnippets.map { it.toRawPersonalSnippetInput() })
+            val semanticMatches = prepared.match(
+                topCandidateWords = List(minOf(2, base.size)) { base[it].text },
                 incognito = false,
                 nowMillis = nowMillis,
                 lastCommittedText = lastCommittedText,
@@ -764,6 +788,12 @@ object CandidateMerger {
         } else {
             base
         }
-        return exactSnippets + dedupDynamic + baseWithSemantic + prefixSnippets
+        if (exactSnippets.isEmpty() && dedupDynamic.isEmpty() && prefixSnippets.isEmpty()) return baseWithSemantic
+        return buildList(exactSnippets.size + dedupDynamic.size + baseWithSemantic.size + prefixSnippets.size) {
+            addAll(exactSnippets)
+            addAll(dedupDynamic)
+            addAll(baseWithSemantic)
+            addAll(prefixSnippets)
+        }
     }
 }

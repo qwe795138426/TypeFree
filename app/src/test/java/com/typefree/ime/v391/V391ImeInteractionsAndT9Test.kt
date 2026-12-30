@@ -449,9 +449,9 @@ class V391ImeInteractionsAndT9Test {
         assertTrue(KeyboardMetrics.shouldShowCandidateExpandButton(2, true, CandidateFontScale.STANDARD))
 
         // Expanded grid font & row height scaling
-        assertEquals(15.0f, KeyboardMetrics.expandedGridFontSizeSpForScale(CandidateFontScale.STANDARD), 0.001f)
-        assertEquals(17.5f, KeyboardMetrics.expandedGridFontSizeSpForScale(CandidateFontScale.LARGE), 0.001f)
-        assertEquals(20.0f, KeyboardMetrics.expandedGridFontSizeSpForScale(CandidateFontScale.EXTRA_LARGE), 0.001f)
+        assertEquals(18f, KeyboardMetrics.expandedGridFontSizeSpForScale(CandidateFontScale.STANDARD), 0.001f)
+        assertEquals(20f, KeyboardMetrics.expandedGridFontSizeSpForScale(CandidateFontScale.LARGE), 0.001f)
+        assertEquals(22f, KeyboardMetrics.expandedGridFontSizeSpForScale(CandidateFontScale.EXTRA_LARGE), 0.001f)
         assertEquals(38, KeyboardMetrics.expandedGridRowHeightDpForScale(CandidateFontScale.STANDARD))
         assertEquals(42, KeyboardMetrics.expandedGridRowHeightDpForScale(CandidateFontScale.LARGE))
         assertEquals(48, KeyboardMetrics.expandedGridRowHeightDpForScale(CandidateFontScale.EXTRA_LARGE))

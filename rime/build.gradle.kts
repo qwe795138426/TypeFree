@@ -6,7 +6,7 @@ plugins {
 android {
     namespace = "com.typefree.rime"
     compileSdk = 36
-    ndkVersion = "28.0.13004108"
+    ndkVersion = providers.gradleProperty("TYPEFREE_NDK_VERSION").get()
 
     // Upstream lotem/librime-octagram relicensed to BSD-3-Clause (commit 57d18b9f);
     // commercial builds now enable the plugin by default (with user-initiated on-demand .gram download).

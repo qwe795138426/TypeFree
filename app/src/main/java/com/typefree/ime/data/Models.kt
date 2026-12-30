@@ -1003,7 +1003,7 @@ data class AppSettings(
     val keyboardHeightScale: Float = -1f, // 连续键区高度比例 0.85f..1.25f；< 0f 时自动回退 KeyboardMetrics.scaleForLevel(keyboardHeightLevel)
     val keyboardHeightMode: KeyboardHeightMode = KeyboardHeightMode.LIFT, // 统一底部垫高体系（0/8/16/24/32dp）
     val keyboardLiftLevel: Int = 0, // 垫高档位 0..4 → 0 / 8 / 16 / 24 / 32dp（仅兼容旧版迁移）
-    val keyboardBottomLiftDp: Int = 36, // 底部垫高 0..64dp，默认 36dp（对齐 KeyboardMetrics.DEFAULT_BOTTOM_LIFT_DP）；< 0 表示未显式设置，自动从 keyboardHeightMode + keyboardLiftLevel 迁移至 0..64dp
+    val keyboardBottomLiftDp: Int = com.typefree.ime.ime.KeyboardMetrics.DEFAULT_BOTTOM_LIFT_DP, // 底部垫高 0..64dp；< 0 表示未显式设置，自动从 keyboardHeightMode + keyboardLiftLevel 迁移至 0..64dp
     val candidateFontScale: CandidateFontScale = CandidateFontScale.STANDARD,
     val oneHandedMode: OneHandedMode = OneHandedMode.OFF,
     val t9LeftHandedMirror: Boolean = false,
@@ -1035,10 +1035,15 @@ data class AppSettings(
     val leadingUppercaseTempEnglishEnabled: Boolean = true,
     val inlineSnippetCandidatesEnabled: Boolean = false,
     val customKeyGesturesJson: String = "",
+    val classicChineseSwipeUp: Boolean = false,
+    val everydayChineseSwipeUp: Boolean = false,
+    val disableContextPunctuation: Boolean = false,
     val customT9KeyGesturesJson: String = "",
     val keycapBadgeMode: KeycapBadgeMode = KeycapBadgeMode.SWIPE_UP,
     val predictionEnabled: Boolean = true,
     val aiCompletionEnabled: Boolean = false,
+    val googlePinyinEnabled: Boolean = false,
+    val googleFlypyEnabled: Boolean = false,
     val manualIncognitoMode: Boolean = false, // 手动无痕模式开关（开启后强制阻断个人词库/预测/剪贴板/历史音频）
     val inputStatsEnabled: Boolean = true, // 端侧纯数字表达统计开关（仅按日累计纯数字，0正文；无痕/密码框自动跳过）
     val onboardingCompleted: Boolean = false, // 首次安装 4 步引导完成标记（老版本升级自动置 true）

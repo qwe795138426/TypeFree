@@ -213,6 +213,8 @@ data class ImeUiState(
     val hasCachedAudioForRetry: Boolean = false,
     val isFlypyChineseMode: Boolean = true,
     val flypyComposingCode: String = "",
+    val preferNextFlypyKey: Boolean = false,
+    val cloudCandidate: CloudCandidate? = null,
     val flypyCandidates: List<FlypyCandidate> = emptyList(),
     val isFlypyCandidateSheetExpanded: Boolean = false,
     val isClipboardOpen: Boolean = false,
@@ -370,7 +372,7 @@ object ImeLogic {
     const val ARC_CANCEL_THRESHOLD_DP: Float = 20f
     const val DOUBLE_TAP_SHIFT_MS: Long = 360L
     const val SPACE_CURSOR_SLIDE_ACTIVATE_DP: Float = 10f
-    const val SPACE_CURSOR_SLIDE_STEP_DP: Float = 11f
+    const val SPACE_CURSOR_SLIDE_STEP_DP: Float = 10f
     const val SPACE_VOICE_HOLD_MS: Long = 240L
     const val SPACE_LANGUAGE_LONG_PRESS_MS: Long = 420L
     const val SECONDARY_KEY_LONG_PRESS_MS: Long = 250L
@@ -957,9 +959,23 @@ object ImeLogic {
         }
     }
 
+    /** Android's character iterator keeps surrogate pairs and combining marks together. */
+    fun cursorBoundary(text: CharSequence, cursor: Int, delta: Int): Int {
+        var at = cursor.coerceIn(0, text.length)
+        if (text.isEmpty() || delta == 0) return at
+        val iterator = java.text.BreakIterator.getCharacterInstance(java.util.Locale.ROOT)
+        iterator.setText(text.toString())
+        repeat(kotlin.math.abs(delta.coerceIn(-32, 32))) {
+            val next = if (delta < 0) iterator.preceding(at) else iterator.following(at)
+            if (next == java.text.BreakIterator.DONE) return at
+            at = next
+        }
+        return at
+    }
+
     /**
      * Computes integer character steps and remaining unconsumed pixel delta during
-     * horizontal spacebar cursor sliding (`11.dp` per character step).
+     * horizontal spacebar cursor sliding (`10.dp` per character step).
      */
     fun computeSpaceCursorSlideSteps(
         accumulatedDxPx: Float,

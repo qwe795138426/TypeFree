@@ -1182,7 +1182,7 @@ private fun HistoryTimelineCard(
             VoiceIntentMode.SPEAK_TO_EDIT -> AppStrings.pick(appLang, "✨ 语音编辑", "✨ Voice Edit", "✨ 語音編輯")
             VoiceIntentMode.TRANSLATE -> {
                 val lang = record.translateTargetLanguage.ifBlank { fallbackTranslateLang }
-                AppStrings.pick(appLang, "🌐 快译 → $lang", "🌐 Translate → $lang", "🌐 快譯 → $lang")
+                AppStrings.pick(appLang, "快译 → $lang", "Translate → $lang", "快譯 → $lang")
             }
         }
     }

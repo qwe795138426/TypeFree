@@ -72,7 +72,7 @@ fun MiniSevenDayWaveform(
         val target = if (value <= 0) 0f else (value.toFloat() / maxVal.toFloat()).coerceIn(0.14f, 1f)
         val animated by animateFloatAsState(
             targetValue = target,
-            animationSpec = spring(dampingRatio = 0.78f, stiffness = 360f),
+            animationSpec = spring(dampingRatio = 1f, stiffness = 185f),
             label = "miniWaveBar_$idx"
         )
         animated
@@ -162,7 +162,7 @@ fun DualTrack24hWaveform(
         val target = if (total <= 0) 0f else (total.toFloat() / maxTotal.toFloat()).coerceIn(0.08f, 1f)
         val frac by animateFloatAsState(
             targetValue = target,
-            animationSpec = spring(dampingRatio = 0.80f, stiffness = 380f),
+            animationSpec = spring(dampingRatio = 1f, stiffness = 185f),
             label = "hourBar_$hour"
         )
         frac

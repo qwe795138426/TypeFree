@@ -233,9 +233,9 @@ private fun SettingsSearchSheetContent(
                                 if (query.isEmpty()) {
                                     Text(
                                         text = tr(
-                                            "搜索设置、拼音简拼（如 mhy / nkbm）或同义词…",
-                                            "Search settings, initials (mhy), or keywords…",
-                                            "搜尋設定、拼音簡拼（如 mhy / nkbm）或同義詞…"
+                                            "搜索设置或拼音首字母",
+                                            "Search settings or initials",
+                                            "搜尋設定或拼音首字母"
                                         ),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
@@ -346,7 +346,7 @@ private fun SettingsSearchSheetContent(
                                     controller.recentQueries.forEach { recent ->
                                         Surface(
                                             onClick = { query = recent },
-                                            shape = RoundedCornerShape(50),
+                                            shape = MaterialTheme.shapes.small,
                                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                             border = BorderStroke(
                                                 0.8.dp,
@@ -374,39 +374,30 @@ private fun SettingsSearchSheetContent(
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            val shortcuts = quickChips.mapNotNull { chip ->
+                                SettingsSearchCatalog.findByAnchor(chip.anchorId)?.let { chip.labelFor(appLang) to it }
+                            }
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = MaterialTheme.shapes.large,
+                                color = MaterialTheme.colorScheme.surface
                             ) {
-                                quickChips.forEach { chip ->
-                                    val targetEntry = SettingsSearchCatalog.findByAnchor(chip.anchorId)
-                                    if (targetEntry != null) {
-                                        Surface(
-                                            onClick = { handleSelectEntry(targetEntry, "") },
-                                            shape = RoundedCornerShape(50),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            border = BorderStroke(
-                                                1.dp,
-                                                MaterialTheme.colorScheme.outline.copy(alpha = 0.38f)
+                                Column {
+                                    shortcuts.chunked(2).forEachIndexed { index, pair ->
+                                        if (index > 0) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(horizontal = 16.dp),
+                                                color = MaterialTheme.colorScheme.outlineVariant
                                             )
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(TypeFreeEmerald.copy(alpha = 0.85f))
-                                                )
+                                        }
+                                        Row(Modifier.fillMaxWidth()) {
+                                            pair.forEach { (label, entry) ->
                                                 Text(
-                                                    text = chip.labelFor(appLang),
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1
+                                                    text = label,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    modifier = Modifier.weight(1f)
+                                                        .clickable { handleSelectEntry(entry, "") }
+                                                        .padding(horizontal = 16.dp, vertical = 15.dp)
                                                 )
                                             }
                                         }
@@ -415,24 +406,15 @@ private fun SettingsSearchSheetContent(
                             }
                         }
 
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = ContinuousRoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
-                            border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
-                        ) {
-                            Text(
-                                text = tr(
-                                    "小提示：支持拼音首字母简拼（mhy / nkbm / jc / jtb / wh / kf）、同义词（万象 / 离线 / QQ / ;）搜索，带开关的结果可直接原位切换。",
-                                    "Tip: Search by name, synonyms (Wanxiang / Offline / ; / fuzzy), or Pinyin initials (mhy / nkbm). Entries with switches can be toggled right here.",
-                                    "小提示：支援拼音首字母簡拼（mhy / nkbm / jc / jtb / wh / kf）、同義詞（萬象 / 離線 / QQ / ;）搜尋，帶開關的結果可直接原位切換。"
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
-                            )
-                        }
+                        Text(
+                            text = tr(
+                                "试试输入 mhy 搜索「模糊音」，可直接在结果中切换开关。",
+                                "Try mhy for Fuzzy Pinyin. Toggle settings directly in the results.",
+                                "試試輸入 mhy 搜尋「模糊音」，可直接在結果中切換開關。"
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 } else if (searchResults.isEmpty()) {
                     // No Matches State
@@ -476,7 +458,7 @@ private fun SettingsSearchSheetContent(
                             ).forEach { suggestion ->
                                 Surface(
                                     onClick = { query = suggestion },
-                                    shape = RoundedCornerShape(50),
+                                    shape = MaterialTheme.shapes.small,
                                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
                                 ) {
                                     Text(

@@ -161,7 +161,11 @@ class V362EndToEndAcceptanceTest {
         override fun onDictationCommittedForAutoLearn(fullBufferAfterCommit: String) {}
         override fun clearAutoLearnBaseline() {}
         override fun readSelectedTextSafely(): String = ""
-        override fun readSurroundingBeforeCursor(maxChars: Int): String = editorText.toString().takeLast(maxChars)
+        val readLimits = mutableListOf<Int>()
+        override fun readSurroundingBeforeCursor(maxChars: Int): String {
+            readLimits.add(maxChars)
+            return editorText.toString().takeLast(maxChars)
+        }
         override fun readFullEditorTextSafely(): String = editorText.toString()
         override fun readSystemClipboardText(): String = ""
         override fun syncSystemClipboardIfNeeded(allowFreshBanner: Boolean) {}
@@ -322,8 +326,10 @@ class V362EndToEndAcceptanceTest {
             // 4) EN mode word suggestion (`th` -> `the`, disabled in password fields)
             host.editorText.clear()
             host.stateFlow.update { it.copy(isFlypyChineseMode = false) }
+            host.readLimits.clear()
             controller.commitQwertyChar("t")
             controller.commitQwertyChar("h")
+            assertEquals(listOf(32, 64, 32, 64), host.readLimits)
             assertTrue(host.stateFlow.value.englishSuggestions.contains("the"))
             assertEquals(2, host.stateFlow.value.englishSuggestionReplaceLength)
             assertTrue(host.stateFlow.value.isPredictionBarVisible)

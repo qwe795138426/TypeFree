@@ -90,11 +90,14 @@ class InputEngineContractAndRimeTest {
             "nihaoshijie" to ("ni'hao'shi'jie" to listOf("你好世界", "你好", "你")),
             "women" to ("wo'men" to listOf("我们", "我门", "我")),
             "jintiantianqi" to ("jin'tian'tian'qi" to listOf("今天天气", "今天", "今")),
+            "testpin" to ("testpin" to listOf("首选", "重复", "重复", "常选")),
             "shijian" to ("shi'jian" to listOf("时间", "实践", "事件")),
             "fanzhongliyinqing" to ("fan'zhong'li'yin'qing" to listOf("反重力引擎", "反重力"))
         )
 
         private val doublePinyinFixtures = mapOf(
+            "vsgi" to ("vs'gi" to emptyList()),
+            "vsgu" to ("vs'gu" to emptyList()),
             "nihc" to ("ni'hao" to listOf("你好", "拟好")),
             "uijm" to ("shi'jian" to listOf("时间", "实践", "事件")),
             "vsgo" to ("zhong'guo" to listOf("中国", "忠告"))
@@ -131,7 +134,7 @@ class InputEngineContractAndRimeTest {
                 return false
             }
             val ch = keyCode.toChar()
-            if (ch in 'a'..'z' || ch == '\'') {
+            if (ch in 'a'..'z' || ch == '\'' || (activeSchemaId == "t9" && ch in '2'..'9')) {
                 rawBuffer.append(ch)
                 return true
             }
@@ -144,7 +147,10 @@ class InputEngineContractAndRimeTest {
             return getContext(pageSize)
         }
 
+        var contextCalls = 0
+        var partial = false
         override fun getContext(maxCandidates: Int): RimeContextSnapshot {
+            contextCalls++
             val raw = rawBuffer.toString()
             if (raw.isEmpty()) return RimeContextSnapshot()
             val table = if (activeSchemaId == "double_pinyin_flypy") doublePinyinFixtures else pinyinFixtures
@@ -166,6 +172,12 @@ class InputEngineContractAndRimeTest {
         }
 
         override fun selectCandidate(index: Int): String? {
+            if (partial) {
+                partial = false
+                rawBuffer.clear()
+                rawBuffer.append("hao")
+                return null
+            }
             val snap = getContext(pageSize)
             val picked = snap.candidates.getOrNull(index)?.text ?: return null
             val raw = rawBuffer.toString()
@@ -202,6 +214,81 @@ class InputEngineContractAndRimeTest {
         override fun syncUserData(): Boolean = true
 
         override fun getVersion(): String = "1.17.0-fake-test"
+    }
+
+    @Test fun privateModeHidesPersonalWordsEvenWhenEnteredMidComposition() {
+        val dir = Files.createTempDirectory("private-english").toFile()
+        try {
+            val store = com.typefree.core.ime.enhancer.UserEnglishLexiconStore(sharedDir = dir)
+            assertTrue(store.upsertPromotedWord("TestPinWord"))
+            val engine = RimeInputEngine(
+                rimeBridge = FakeRimeSessionClient().apply { isDeployed = true },
+                initialScheme = InputScheme.RIME_PINYIN, userEnglishLexiconStore = store
+            )
+            typeChars(engine, "testpin")
+            fun visible() = engine.state.value.candidates.any { it.text == "TestPinWord" }
+            assertTrue(visible())
+            engine.setIncognitoMode(true)
+            assertFalse(visible())
+            engine.setIncognitoMode(false)
+            assertTrue(visible())
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun completedSelectionSkipsContextButPartialSelectionReloadsOnce() {
+        val bridge = FakeRimeSessionClient().apply { isDeployed = true }
+        val engine = RimeInputEngine(rimeBridge = bridge, initialScheme = InputScheme.RIME_PINYIN)
+        typeChars(engine, "nihao")
+        bridge.partial = true
+        bridge.contextCalls = 0
+        assertEquals(EngineResult.Consumed, engine.select(0))
+        assertEquals("hao", engine.state.value.rawCode)
+        assertEquals(1, bridge.contextCalls)
+        val expected = engine.state.value.candidates.first().text
+        bridge.contextCalls = 0
+        assertEquals(expected, (engine.select(0) as EngineResult.Commit).text)
+        assertEquals(1, bridge.contextCalls) // only fake selectCandidate's own lookup
+    }
+
+    @Test fun reorderedDuplicatesCommitTheDisplayedNativeCandidate() {
+        val bridge = FakeRimeSessionClient().apply { isDeployed = true }
+        val engine = RimeInputEngine(rimeBridge = bridge, initialScheme = InputScheme.RIME_PINYIN)
+        repeat(2) {
+            bridge.userBoostedWords.clear()
+            typeChars(engine, "testpin")
+            assertEquals(listOf("首选", "重复", "常选"), engine.state.value.candidates.map { it.text })
+            assertEquals("常选", (engine.select(2) as EngineResult.Commit).text)
+        }
+        bridge.userBoostedWords.clear()
+        typeChars(engine, "testpin")
+        assertEquals(listOf("首选", "常选", "重复"), engine.state.value.candidates.map { it.text })
+        assertEquals("常选", (engine.select(1) as EngineResult.Commit).text)
+        assertEquals(setOf("常选"), bridge.userBoostedWords["testpin"])
+    }
+
+    @Test fun clipboardIsReadOnlyForMatchingTemplatesNotOrdinaryTypingOrT9Selection() {
+        val bridge = FakeRimeSessionClient().apply { isDeployed = true }
+        var reads = 0
+        val engine = RimeInputEngine(rimeBridge = bridge, clipboardReader = { reads++; "fixture" })
+        engine.inlineSnippetCandidatesEnabled = true
+        engine.updateSnippets(listOf(com.typefree.ime.data.SnippetEntry(flypyCode = "/abc", content = "{{clipboard}}")))
+        typeChars(engine, "nihao")
+        engine.select(0)
+        typeChars(engine, "ab")
+        assertEquals(0, reads)
+        typeChars(engine, "c")
+        assertEquals("fixture", engine.state.value.candidates.first().text)
+        assertEquals(1, reads)
+        engine.clear()
+        engine.setIncognitoMode(true)
+        typeChars(engine, "abc")
+        engine.clear()
+        engine.setIncognitoMode(false)
+        engine.setInputScheme(InputScheme.RIME_T9_PINYIN)
+        typeChars(engine, "64426")
+        val visible = engine.state.value.candidates[1].text
+        assertEquals(visible, (engine.select(1) as EngineResult.Commit).text)
+        assertEquals(1, reads)
     }
 
     private fun createTempRimeSetup(
@@ -368,6 +455,24 @@ class InputEngineContractAndRimeTest {
     // =========================================================================
     // 2. Rime Full Pinyin (`rime_ice`) & Xiaohe Double-Pinyin (`double_pinyin_flypy`)
     // =========================================================================
+
+    @Test fun flypyRetryRestoresUnmatchedCodeAndLeavesActualSelectionToRime() {
+        val (root, _, engine) = createTempRimeSetup(InputScheme.RIME_PINYIN)
+        try {
+            engine.setInputScheme(InputScheme.RIME_DOUBLE_PINYIN_FLYPY)
+            typeChars(engine, "vsgi")
+            val choices = com.typefree.ime.ime.FlypyHints.neighbors("vsgi", 0)
+            val guo = choices.first { it.replacement == "vsgo" }
+            assertFalse(engine.retryNeighbor(choices.first { it.replacement == "vsgu" }))
+            assertEquals("vsgi", engine.state.value.rawCode)
+            assertEquals("vsgi", engine.rimeBridge.getContext().rawInput)
+            assertTrue(engine.retryNeighbor(guo))
+            assertEquals("vsgo", engine.state.value.rawCode)
+            assertFalse(engine.retryNeighbor(guo))
+            assertEquals("中国", engine.state.value.candidates.first().text)
+            assertEquals(EngineResult.Commit("中国", false), engine.select(0))
+        } finally { root.deleteRecursively() }
+    }
 
     @Test
     fun rimePinyinAndDoublePinyin_resolveSegmentedPreeditAndSentenceCandidates() {

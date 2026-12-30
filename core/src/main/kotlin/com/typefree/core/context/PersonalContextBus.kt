@@ -768,70 +768,96 @@ object PersonalContextBus {
         lastCommittedText: String = "",
         maxResults: Int = 2
     ): List<SemanticSnippetCandidateMatch> {
-        if (incognito || snippets.isEmpty() || topCandidateWords.isEmpty() || maxResults <= 0) {
-            return emptyList()
-        }
-        val queryWords = topCandidateWords
-            .take(2)
-            .map { it.trim() }
-            .filter { it.codePointCount(0, it.length) in 2..10 }
-        if (queryWords.isEmpty()) return emptyList()
+        if (incognito || snippets.isEmpty() || topCandidateWords.isEmpty() || maxResults <= 0) return emptyList()
+        return prepareSemanticSnippets(snippets).match(topCandidateWords, incognito, nowMillis, zoneId, lastCommittedText, maxResults)
+    }
 
-        val matches = ArrayList<SemanticSnippetCandidateMatch>(4)
-        val seenValues = HashSet<String>()
+    internal data class PreparedSnippet(
+        val raw: RawPersonalSnippetInput,
+        val category: PersonalSlotCategory,
+        val cleanTitle: String,
+        val explicitTriggers: List<String>
+    )
 
-        for (raw in snippets) {
-            if (classifySafety(raw) != PersonalSlotSafety.AI_SLOT_SAFE) continue
-            val category = classifyCategory(raw) ?: continue
-            val cleanTitle = sanitizeSlotTitle(raw.title)
-            val categoryTriggers = CATEGORY_KEYBOARD_TRIGGERS[category].orEmpty()
-            val explicitTriggers = parseVoiceTriggerPhrases(raw.voiceTriggers)
+    /** Compile only static matching rules. Expansion, privacy and ranking stay per request. */
+    fun prepareSemanticSnippets(snippets: List<RawPersonalSnippetInput>): SemanticSnippets {
+        val rules = snippets.mapNotNull { raw ->
+            if (classifySafety(raw) != PersonalSlotSafety.AI_SLOT_SAFE) return@mapNotNull null
+            val category = classifyCategory(raw) ?: return@mapNotNull null
+            val triggers = parseVoiceTriggerPhrases(raw.voiceTriggers)
                 .map { it.removePrefix("发").removePrefix("输入").removePrefix("插入").trim() }
                 .filter { it.codePointCount(0, it.length) in 2..10 }
-
-            var bestScore = 0
-            for ((wordRank, word) in queryWords.withIndex()) {
-                val rankPenalty = wordRank * 10
-                val score = when {
-                    cleanTitle.isNotEmpty() && word.equals(cleanTitle, ignoreCase = true) -> 100 - rankPenalty
-                    word in explicitTriggers -> 92 - rankPenalty
-                    word in categoryTriggers && cleanTitle.contains(word, ignoreCase = true) -> 88 - rankPenalty
-                    word in categoryTriggers -> 80 - rankPenalty
-                    else -> 0
-                }
-                if (score > bestScore) bestScore = score
-            }
-            if (bestScore <= 0) continue
-
-            val expanded = SnippetTemplateExpander.expand(
-                template = raw.content,
-                nowMillis = nowMillis,
-                clipboardText = "",
-                incognito = false,
-                zoneId = zoneId,
-                lastCommittedText = lastCommittedText
-            )
-            val expandedText = expanded.text.trim()
-            if (expandedText.isEmpty() || expandedText in queryWords || !seenValues.add(expandedText)) continue
-
-            val cursorLeft = if (expanded.hasCursorMarker) expanded.rightPart.length else 0
-            val badgeTitle = cleanTitle.ifEmpty { category.labelZh }
-            matches.add(
-                SemanticSnippetCandidateMatch(
-                    snippetId = raw.id,
-                    displayTitle = badgeTitle,
-                    expandedText = expandedText,
-                    cursorLeftOffset = cursorLeft,
-                    category = category,
-                    score = bestScore
-                )
-            )
+            PreparedSnippet(raw, category, sanitizeSlotTitle(raw.title), triggers)
         }
+        return SemanticSnippets(rules)
+    }
 
-        if (matches.isEmpty()) return emptyList()
-        return matches
-            .sortedByDescending { it.score }
-            .take(maxResults)
+    class SemanticSnippets internal constructor(private val rules: List<PreparedSnippet>) {
+        fun match(
+            topCandidateWords: List<String>,
+            incognito: Boolean,
+            nowMillis: Long,
+            zoneId: ZoneId = ZoneId.systemDefault(),
+            lastCommittedText: String = "",
+            maxResults: Int = 2
+        ): List<SemanticSnippetCandidateMatch> {
+            if (incognito || rules.isEmpty() || topCandidateWords.isEmpty() || maxResults <= 0) return emptyList()
+            val queryWords = topCandidateWords
+                .take(2)
+                .map { it.trim() }
+                .filter { it.codePointCount(0, it.length) in 2..10 }
+            if (queryWords.isEmpty()) return emptyList()
+
+            val matches = ArrayList<SemanticSnippetCandidateMatch>(4)
+            val seenValues = HashSet<String>()
+
+            for ((raw, category, cleanTitle, explicitTriggers) in rules) {
+                val categoryTriggers = CATEGORY_KEYBOARD_TRIGGERS[category].orEmpty()
+
+                var bestScore = 0
+                for ((wordRank, word) in queryWords.withIndex()) {
+                    val rankPenalty = wordRank * 10
+                    val score = when {
+                        cleanTitle.isNotEmpty() && word.equals(cleanTitle, ignoreCase = true) -> 100 - rankPenalty
+                        word in explicitTriggers -> 92 - rankPenalty
+                        word in categoryTriggers && cleanTitle.contains(word, ignoreCase = true) -> 88 - rankPenalty
+                        word in categoryTriggers -> 80 - rankPenalty
+                        else -> 0
+                    }
+                    if (score > bestScore) bestScore = score
+                }
+                if (bestScore <= 0) continue
+
+                val expanded = SnippetTemplateExpander.expand(
+                    template = raw.content,
+                    nowMillis = nowMillis,
+                    clipboardText = "",
+                    incognito = false,
+                    zoneId = zoneId,
+                    lastCommittedText = lastCommittedText
+                )
+                val expandedText = expanded.text.trim()
+                if (expandedText.isEmpty() || expandedText in queryWords || !seenValues.add(expandedText)) continue
+
+                val cursorLeft = if (expanded.hasCursorMarker) expanded.rightPart.length else 0
+                val badgeTitle = cleanTitle.ifEmpty { category.labelZh }
+                matches.add(
+                    SemanticSnippetCandidateMatch(
+                        snippetId = raw.id,
+                        displayTitle = badgeTitle,
+                        expandedText = expandedText,
+                        cursorLeftOffset = cursorLeft,
+                        category = category,
+                        score = bestScore
+                    )
+                )
+            }
+
+            if (matches.isEmpty()) return emptyList()
+            return matches
+                .sortedByDescending { it.score }
+                .take(maxResults)
+        }
     }
 
     private fun sanitizeSlotTitle(rawTitle: String): String {

@@ -36,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.typefree.ime.ui.AppDestinations
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -614,6 +615,25 @@ fun RepeatingCircleBackspaceKey(
 }
 
 @Composable
+internal fun KeyboardVoiceError(
+    error: VoicePhase.Error,
+    onRetry: () -> Unit,
+    onAction: (ImeUiAction) -> Unit,
+    onOpenHostApp: (Int) -> Unit,
+    onDismiss: () -> Unit,
+    inHeader: Boolean = false
+) {
+    val modifier = if (inHeader) Modifier.height(LocalKeyboardMetrics.current.topBarHeight) else Modifier
+    Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        ErrorContextBanner(
+            error = error, onRetry = onRetry,
+            onOpenApiSetup = { onAction(ImeUiAction.OpenHostApp(AppDestinations.TAB_VOICE_AI, AppDestinations.SUBTAB_VOICE_API)) },
+            onOpenPermissionSetup = { onOpenHostApp(AppDestinations.TAB_HOME) }, onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
 fun ErrorContextBanner(
     error: VoicePhase.Error,
     onRetry: () -> Unit,
@@ -646,10 +666,10 @@ fun ErrorContextBanner(
             verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
-                text = "⚠ $mainErrorText",
+                text = if (error.needsMicPermission) tr("语音需要麦克风权限", "Mic permission needed", "語音需要麥克風權限") else mainErrorText,
                 color = if (palette.isDark) Color(0xFFFECDD3) else Color(0xFF9F1239),
                 fontSize = 11.sp,
-                maxLines = 2,
+                maxLines = if (error.needsMicPermission) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
             if (diagTagText.isNotEmpty()) {
@@ -689,13 +709,13 @@ fun ErrorContextBanner(
 
         Icon(
             imageVector = TypeFreeIcons.Close,
-            contentDescription = "关闭提示",
+            contentDescription = tr("关闭提示", "Dismiss", "關閉提示"),
             tint = palette.keyTextMuted,
             modifier = Modifier
-                .size(18.dp)
+                .size(26.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onDismiss)
-                .padding(2.dp)
+                .padding(5.dp)
         )
     }
 }

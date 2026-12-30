@@ -85,6 +85,7 @@ import com.typefree.ime.ui.components.CompletionBackendHint
 import com.typefree.ime.ui.components.MochiGroupedCard
 import com.typefree.ime.ui.components.SmoothDisclosure
 import com.typefree.ime.ui.components.SpringSegmentedControl
+import com.typefree.ime.ui.components.tabContentMotion
 import com.typefree.ime.ui.components.rememberLocalModelRegistrySnapshot
 import com.typefree.ime.ui.search.LocalSettingsSearchController
 import com.typefree.ime.ui.search.SettingAnchorId
@@ -110,13 +111,12 @@ fun VoiceAiStudioScreen(
     onOpenInsights: () -> Unit = {},
     onSubTabChanged: ((Int) -> Unit)? = null
 ) {
-    val appLang = LocalAppLanguage.current
     val settings by repository.settings.collectAsState()
     val registrySnapshot = rememberLocalModelRegistrySnapshot()
     val readiness = remember(settings, registrySnapshot) {
         SetupStatsHelper.resolveReadiness(settings, registrySnapshot)
     }
-    val isFullReady = readiness is ReadinessState.Ready
+
 
     var activeSubTab by rememberSaveable {
         mutableIntStateOf(
@@ -179,49 +179,11 @@ fun VoiceAiStudioScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Surface(
+                    VoiceStatusAction(
+                        readiness = readiness,
                         onClick = { selectSubTab(AppDestinations.SUBTAB_VOICE_API) },
-                        modifier = Modifier.weight(1f, fill = false),
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isFullReady) TypeFreeEmerald.copy(alpha = 0.45f) else TypeFreeAmber.copy(alpha = 0.55f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isFullReady) TypeFreeEmerald else TypeFreeAmber)
-                            )
-                            Text(
-                                text = when (readiness) {
-                                    is ReadinessState.Ready ->
-                                        SetupStatsHelper.formatActivePipelineBadge(settings, registrySnapshot, appLang)
-                                            .removePrefix("⚡ ").removePrefix("📱 ").removePrefix("☁️ ").trim()
-                                    is ReadinessState.DegradedRawOnly ->
-                                        if (appLang == AppLang.EN) {
-                                            "Local ASR Only"
-                                        } else {
-                                            readiness.badge.shortLabel
-                                                .removePrefix("⚡ ").removePrefix("📱 ").removePrefix("☁️ ").trim()
-                                        }
-                                    is ReadinessState.NotReady ->
-                                        tr("未配置引擎", "Setup Required", "未設定引擎")
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
                     SettingsSearchIconButton()
                 }
             }
@@ -242,6 +204,7 @@ fun VoiceAiStudioScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
+                .tabContentMotion(activeSubTab)
         ) {
             when (activeSubTab) {
                 AppDestinations.SUBTAB_VOICE_MAIN -> {

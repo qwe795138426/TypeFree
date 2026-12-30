@@ -78,7 +78,6 @@ import com.typefree.ime.ui.theme.LocalTypeFreeKeyboardPalette
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -248,7 +247,9 @@ private data class PressedKeyPreview(
     val token: Long,
     val label: String,
     val centerXInRootPx: Float,
-    val keyTopInRootPx: Float
+    val keyTopInRootPx: Float,
+    val strip: SymbolStrip? = null,
+    val selected: Int = 0
 )
 
 private val ALPHA_ROW_1 = listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p")
@@ -272,10 +273,10 @@ private val KEY_CELL_HPAD = 2.4.dp
 private val KEY_CELL_VPAD_5ROW = 3.2.dp
 private val KEY_CELL_VPAD_4ROW = 3.2.dp
 private val NUM_ROW_VPAD = 2.8.dp
-private val ALPHA_KEY_CORNER = 6.5.dp
-private val NUM_KEY_CORNER = 6.0.dp
-private val FUNC_KEY_CORNER = 7.5.dp
-private val KEY_BOTTOM_RIM = 1.25.dp
+private val ALPHA_KEY_CORNER = 9.dp
+private val NUM_KEY_CORNER = 9.dp
+private val FUNC_KEY_CORNER = 12.dp
+private val KEY_BOTTOM_RIM = 0.5.dp
 
 object BuiltInQwertyHelper {
     /**
@@ -304,10 +305,12 @@ fun BuiltInQwertyKeyboard(
     isFlypyChineseMode: Boolean,
     activeInputScheme: InputScheme = InputScheme.FLYPY_TABLE,
     doublePinyinLayout: DoublePinyinLayout = DoublePinyinLayout.FLYPY,
-    flypyComposingCode: String,
+    hasComposingCode: Boolean,
+    semicolonPrefix: Boolean,
     flypyCandidateCount: Int,
     commaPeriodQuickSelect: Boolean,
     onCommitChar: (String) -> Unit,
+    onLetterTap: (String, Boolean) -> Unit = { letter, _ -> onCommitChar(letter) },
     onCommitSecondarySymbol: (String) -> Unit = onCommitChar,
     onInsertPairedSymbol: (String, String) -> Unit = { l, r -> onCommitChar("$l$r") },
     onMoveCursorByStep: (Int) -> Unit = {},
@@ -341,6 +344,7 @@ fun BuiltInQwertyKeyboard(
     isInPlaceVoiceActive: Boolean = false,
     onHoldStartInPlaceVoice: () -> Unit = {},
     onHoldReleaseInPlaceVoice: () -> Unit = {},
+    onCancelInPlaceVoice: () -> Unit = {},
     onOpenExpressionPanel: (ExpressionTab) -> Unit = {},
     modifier: Modifier = Modifier,
     languageKeyAlignment: LanguageKeyAlignment = LanguageKeyAlignment.LEFT_ALIGNED,
@@ -364,13 +368,10 @@ fun BuiltInQwertyKeyboard(
     }
     var prevPreferredNineGrid by remember { mutableStateOf(preferredNineGridNumberPad) }
     var isMoreSymbols by remember { mutableStateOf(false) }
-    var shiftState by remember {
-        mutableStateOf(
-            if (!isFlypyChineseMode && autoCapShift) ShiftKeyState.ONCE else ShiftKeyState.OFF
-        )
+    // Keep the live state in a stable holder. A second key may arrive before the next frame.
+    var letterCase by remember(inputSessionToken, isFlypyChineseMode) {
+        mutableStateOf(LetterCase().auto(!isFlypyChineseMode && autoCapShift))
     }
-    var shiftSetByAutoCap by remember { mutableStateOf(!isFlypyChineseMode && autoCapShift) }
-    var lastShiftTapMs by remember { mutableLongStateOf(0L) }
 
     var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
     var rootSizePx by remember { mutableStateOf(IntSize.Zero) }
@@ -381,13 +382,7 @@ fun BuiltInQwertyKeyboard(
     LaunchedEffect(inputSessionToken, autoPopNineGridNumberPad) {
         activeLayer = NineGridErgonomicsPolicy.resolveInitialQwertyLayer(autoPopNineGridNumberPad)
         isMoreSymbols = false
-        if (!isFlypyChineseMode && autoCapShift) {
-            shiftState = ShiftKeyState.ONCE
-            shiftSetByAutoCap = true
-        } else if (shiftState == ShiftKeyState.ONCE) {
-            shiftState = ShiftKeyState.OFF
-            shiftSetByAutoCap = false
-        }
+
         activeKeyPreview = null
     }
 
@@ -424,23 +419,16 @@ fun BuiltInQwertyKeyboard(
         )
     }
 
-    LaunchedEffect(autoCapShift, isFlypyChineseMode) {
-        if (!isFlypyChineseMode && autoCapShift) {
-            if (shiftState == ShiftKeyState.OFF) {
-                shiftState = ShiftKeyState.ONCE
-                shiftSetByAutoCap = true
-            }
-        } else if (shiftState == ShiftKeyState.ONCE && shiftSetByAutoCap) {
-            shiftState = ShiftKeyState.OFF
-            shiftSetByAutoCap = false
-        }
+    LaunchedEffect(autoCapShift, isFlypyChineseMode, inputSessionToken) {
+        letterCase = letterCase.auto(!isFlypyChineseMode && autoCapShift)
     }
+
 
     val isSymbolLayer = activeLayer != QwertyKeyboardLayer.MAIN
     val isHorizontalSymbolLayer = activeLayer == QwertyKeyboardLayer.SYMBOL_HORIZONTAL
-    val isUpperCase = shiftState != ShiftKeyState.OFF
+    val isUpperCase = letterCase.mode != ShiftKeyState.OFF
     val showUppercaseKeycap = isFlypyChineseMode || isUpperCase
-    val hasActiveFlypyComposing = isFlypyChineseMode && flypyComposingCode.isNotEmpty()
+    val hasActiveFlypyComposing = isFlypyChineseMode && hasComposingCode
     val defaultLeftSymbol = if (isFlypyChineseMode) "，" else ","
     val defaultRightSymbol = if (isFlypyChineseMode) "。" else "."
     val resolvedLeftSymbol = spaceLeftSymbol?.trim()?.take(4)?.ifEmpty { null } ?: defaultLeftSymbol
@@ -456,6 +444,8 @@ fun BuiltInQwertyKeyboard(
             showNumberRow = showNumberRow
         )
     }
+    val standardGestures = remember(isFlypyChineseMode) { KeyGestureConfig.defaultProfile(isFlypyChineseMode) }
+    val stripCell = with(LocalDensity.current) { 40.dp.toPx() }
 
     fun executeKeyGestureBinding(binding: KeyGestureBinding) {
         if (!binding.isEnabled) return
@@ -494,6 +484,12 @@ fun BuiltInQwertyKeyboard(
         return nextToken
     }
 
+    fun updateStrip(token: Long, strip: SymbolStrip, index: Int) {
+        activeKeyPreview?.takeIf { it.token == token }?.let {
+            activeKeyPreview = it.copy(strip = strip, selected = index)
+        }
+    }
+
     fun clearPreviewToken(token: Long) {
         if (token != 0L && activeKeyPreview?.token == token) {
             activeKeyPreview = null
@@ -509,7 +505,7 @@ fun BuiltInQwertyKeyboard(
             }
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().keyboardReveal(activeLayer to isMoreSymbols),
             verticalArrangement = Arrangement.spacedBy(0.dp)
         ) {
             if (activeLayer == QwertyKeyboardLayer.NUMBER_NINE_GRID) {
@@ -598,7 +594,7 @@ fun BuiltInQwertyKeyboard(
                         // Chinese mode shows uppercase keycaps (standard desktop/mobile IME convention) while
                         // still committing lowercase code unless Shift is active; English mode follows Shift state.
                         val keycapDisplay = if (showUppercaseKeycap) ch.uppercase() else ch
-                        val commitText = if (isUpperCase) ch.uppercase() else ch
+
                         val keyChar = ch.first()
                         val swipeBinding = effectiveGestureProfile.resolveSwipeUp(keyChar)
                         val swipeDownBinding = effectiveGestureProfile.resolveSwipeDown(keyChar)
@@ -619,6 +615,13 @@ fun BuiltInQwertyKeyboard(
                             swipeUpPreviewBadge = swipeBinding?.compactKeycapBadge()?.ifEmpty { null },
                             swipeDownBadge = visibleDownBadge,
                             swipeDownPreviewBadge = swipeDownBinding?.compactKeycapBadge()?.ifEmpty { null },
+                            createStrip = if (showKeyPopupPreview && longBinding?.type == KeyGestureActionType.COMMIT_TEXT &&
+                                longBinding == standardGestures.resolveLongPress(keyChar)
+                            ) { center ->
+                                SymbolStrip.create(keyChar, longBinding.text, center - rootOriginInWindow.x, rootSizePx.width.toFloat(), stripCell)
+                            } else null,
+                            onStripPreview = ::updateStrip,
+                            onStripCommit = onCommitSecondarySymbol,
                             longPressBadge = longBinding?.compactKeycapBadge()?.ifEmpty { null },
                             topCenterBadge = true,
                             fontSize = letterFontSize,
@@ -629,10 +632,10 @@ fun BuiltInQwertyKeyboard(
                             onPressPreviewStart = ::showPreviewForKey,
                             onPressPreviewEnd = ::clearPreviewToken,
                             modifier = modifier,
-                            onClick = {
-                                onCommitChar(commitText)
-                                shiftState = ImeLogic.consumeShiftAfterCharCommit(shiftState)
-                                shiftSetByAutoCap = false
+                            onClick = { preferNext ->
+                                val current = letterCase
+                                letterCase = current.afterLetter()
+                                onLetterTap(current.text(ch), preferNext && isFlypyChineseMode && activeInputScheme == InputScheme.RIME_DOUBLE_PINYIN_FLYPY)
                             },
                             onSwipeUp = if (swipeBinding != null) {
                                 { executeKeyGestureBinding(swipeBinding) }
@@ -748,7 +751,7 @@ fun BuiltInQwertyKeyboard(
                         horizontalArrangement = Arrangement.spacedBy(0.dp)
                     ) {
                         QwertyShiftKey(
-                            shiftState = shiftState,
+                            shiftState = letterCase.mode,
                             isClearCodeMode = hasActiveFlypyComposing,
                             verticalCellPad = rowVPad,
                             modifier = Modifier
@@ -758,24 +761,14 @@ fun BuiltInQwertyKeyboard(
                                 if (hasActiveFlypyComposing) {
                                     onClearComposing()
                                 } else {
-                                    val now = System.currentTimeMillis()
-                                    val delta = if (lastShiftTapMs > 0L) now - lastShiftTapMs else Long.MAX_VALUE
-                                    shiftState = ImeLogic.nextShiftState(shiftState, delta)
-                                    shiftSetByAutoCap = false
-                                    lastShiftTapMs = now
+                                    letterCase = letterCase.tap(android.os.SystemClock.uptimeMillis())
                                 }
                             },
                             onLongPress = {
                                 if (hasActiveFlypyComposing) {
                                     onClearComposing()
                                 } else {
-                                    shiftState = if (shiftState == ShiftKeyState.CAPS_LOCK) {
-                                        ShiftKeyState.OFF
-                                    } else {
-                                        ShiftKeyState.CAPS_LOCK
-                                    }
-                                    shiftSetByAutoCap = false
-                                    lastShiftTapMs = 0L
+                                    letterCase = letterCase.hold()
                                 }
                             }
                         )
@@ -790,7 +783,7 @@ fun BuiltInQwertyKeyboard(
                         }
 
                         QwertyRepeatingBackspaceKey(
-                            onBackspace = onBackspace,
+                            onBackspace = { letterCase = letterCase.interrupt(); onBackspace() },
                             onBackspaceRepeat = onBackspaceRepeat,
                             onSwipeUpAction = if (backspaceSwipeUpClearEnabled) onSwipeUpBackspaceClear else onSwipeUpBackspaceUndo,
                             onSwipeDownAction = onSwipeUpBackspaceUndo,
@@ -856,7 +849,7 @@ fun BuiltInQwertyKeyboard(
                         }
                     }
 
-                    // Symbol Row 3: 1.5f 符号 (dedicated categorized symbol panel) + 7 × 1.0f punctuation + 1.5f ⌫ (total = 10.0f)
+                    // Keep the symbol library and backspace at their usual edges.
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -876,6 +869,12 @@ fun BuiltInQwertyKeyboard(
                             }
                         )
 
+                        QwertyFunctionKey(
+                            label = if (isMoreSymbols) "123" else "=#+",
+                            verticalCellPad = rowVPad,
+                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                            onClick = { isMoreSymbols = !isMoreSymbols }
+                        )
                         row3.forEach { sym ->
                             QwertyCharKey(
                                 label = sym,
@@ -885,7 +884,7 @@ fun BuiltInQwertyKeyboard(
                                 onPressPreviewStart = ::showPreviewForKey,
                                 onPressPreviewEnd = ::clearPreviewToken,
                                 modifier = Modifier
-                                    .weight(1f)
+                                    .weight(6f / row3.size)
                                     .fillMaxHeight(),
                                 onClick = { handleSymbolClick(sym) }
                             )
@@ -941,7 +940,6 @@ fun BuiltInQwertyKeyboard(
                             isPressed = langPressed,
                             cornerRadius = FUNC_KEY_CORNER,
                             faceColor = if (langPressed) palette.keyBorder else palette.keyCapSecondaryBg,
-                            borderColor = palette.keyBorder.copy(alpha = 0.65f),
                             shadowColor = palette.keyShadow
                         ) {
                             Text(
@@ -976,7 +974,6 @@ fun BuiltInQwertyKeyboard(
                 ) {
                     QwertySymbolEmojiKey(
                         label = if (isHorizontalSymbolLayer) tr("返回", "ABC", "返回") else "123",
-                        topBadge = "↑☺",
                         verticalCellPad = rowVPad,
                         modifier = Modifier
                             .weight(w123)
@@ -1037,7 +1034,6 @@ fun BuiltInQwertyKeyboard(
                                 isPressed = emojiKeyPressed,
                                 cornerRadius = FUNC_KEY_CORNER,
                                 faceColor = if (emojiKeyPressed) palette.keyBorder else palette.keyCapSecondaryBg,
-                                borderColor = palette.keyBorder.copy(alpha = 0.65f),
                                 shadowColor = palette.keyShadow
                             ) {
                                 Icon(
@@ -1061,7 +1057,7 @@ fun BuiltInQwertyKeyboard(
                     val showSecondBadge = hasActiveFlypyComposing && commaPeriodQuickSelect && flypyCandidateCount >= 2
                     val showThirdBadge = hasActiveFlypyComposing && commaPeriodQuickSelect && flypyCandidateCount >= 3
                     val isIdleChineseComma = isFlypyChineseMode && !isSymbolLayer && !hasActiveFlypyComposing
-                    val isSemicolonPrefixComposing = isFlypyChineseMode && !isSymbolLayer && flypyComposingCode == ";"
+                    val isSemicolonPrefixComposing = isFlypyChineseMode && !isSymbolLayer && semicolonPrefix
                     val canDefaultCommaSemicolon = isIdleChineseComma || isSemicolonPrefixComposing
                     val isIdlePeriod = !isSymbolLayer && !hasActiveFlypyComposing
 
@@ -1114,6 +1110,13 @@ fun BuiltInQwertyKeyboard(
                         cornerRadius = FUNC_KEY_CORNER,
                         verticalCellPad = rowVPad,
                         keyIdOverride = "comma",
+                        quickStrip = if (showKeyPopupPreview && isIdleChineseComma && !hasAnyCustomCommaGesture &&
+                            resolvedLeftSymbol == defaultLeftSymbol && rootSizePx.width > 0
+                        ) SymbolStrip.punctuation(true, minOf(stripCell, rootSizePx.width / 6f)) else null,
+                        onStripPreview = ::updateStrip,
+                        onStripCommit = onCommitSecondarySymbol,
+                        onPressPreviewStart = ::showPreviewForKey,
+                        onPressPreviewEnd = ::clearPreviewToken,
                         modifier = Modifier
                             .weight(wComma)
                             .fillMaxHeight(),
@@ -1161,11 +1164,12 @@ fun BuiltInQwertyKeyboard(
                         spaceLongPressAction = spaceLongPressAction,
                         isInPlaceVoiceActive = isInPlaceVoiceActive,
                         verticalCellPad = rowVPad,
-                        onTap = onInsertSpace,
+                        onTap = { letterCase = letterCase.interrupt(); onInsertSpace() },
                         onMoveCursorByStep = onMoveCursorByStep,
                         onLongPressToggleLanguage = onToggleFlypyLanguageMode,
                         onHoldStartInPlaceVoice = onHoldStartInPlaceVoice,
                         onHoldReleaseInPlaceVoice = onHoldReleaseInPlaceVoice,
+                        onCancelInPlaceVoice = onCancelInPlaceVoice,
                         modifier = Modifier
                             .weight(wSpace)
                             .fillMaxHeight()
@@ -1216,6 +1220,13 @@ fun BuiltInQwertyKeyboard(
                         cornerRadius = FUNC_KEY_CORNER,
                         verticalCellPad = rowVPad,
                         keyIdOverride = "period",
+                        quickStrip = if (showKeyPopupPreview && isIdleChineseComma && !hasAnyCustomPeriodGesture &&
+                            resolvedRightSymbol == defaultRightSymbol && rootSizePx.width > 0
+                        ) SymbolStrip.punctuation(false, minOf(stripCell, rootSizePx.width / 6f)) else null,
+                        onStripPreview = ::updateStrip,
+                        onStripCommit = onCommitSecondarySymbol,
+                        onPressPreviewStart = ::showPreviewForKey,
+                        onPressPreviewEnd = ::clearPreviewToken,
                         modifier = Modifier
                             .weight(wPeriod)
                             .fillMaxHeight(),
@@ -1291,9 +1302,8 @@ fun BuiltInQwertyKeyboard(
                     ) {
                         TactileKeycapSurface(
                             isPressed = enterPressed,
-                            cornerRadius = FUNC_KEY_CORNER,
+                            cornerRadius = 16.dp,
                             faceColor = enterBg,
-                            borderColor = if (isPrimaryAction) Color.Transparent else palette.keyBorder.copy(alpha = 0.65f),
                             shadowColor = palette.keyShadow
                         ) {
                             if (hasActiveFlypyComposing) {
@@ -1350,36 +1360,32 @@ fun BuiltInQwertyKeyboard(
             )
         }
 
-        // Non-clipping Floating Key-Press Preview Magnifier Bubble (Gboard / iOS callout style)
-        val preview = activeKeyPreview
-        if (showKeyPopupPreview && preview != null && rootSizePx.width > 0) {
-            QwertyKeyMagnifierBubble(
-                preview = preview,
-                rootWidthPx = rootSizePx.width
-            )
-        }
+        // Read transient press state in its own restart scope, not in the keyboard layout.
+        if (showKeyPopupPreview) KeyPreviewLayer(rootSizePx.width) { activeKeyPreview }
     }
 }
 
-/**
- * Tactile 3D-rimmed keycap surface modeled after Gboard Material 3, iOS System Keyboard,
- * and WeType: renders a crisp bottom shadow ledge ([KEY_BOTTOM_RIM]) that physically
- * depresses downward on finger press instead of shrinking inward.
- */
+@Composable
+private fun KeyPreviewLayer(width: Int, snapshot: () -> PressedKeyPreview?) {
+    val preview = snapshot()
+    if (preview != null && width > 0) QwertyKeyMagnifierBubble(preview, width)
+}
+
+/** Low-profile key surface. The pressed state moves only the face, not the touch target. */
 @Composable
 private fun TactileKeycapSurface(
     isPressed: Boolean,
     cornerRadius: Dp,
     faceColor: Color,
-    borderColor: Color,
+    borderColor: Color = Color.Transparent,
     shadowColor: Color,
-    borderWidth: Dp = 0.65.dp,
+    borderWidth: Dp = 1.dp,
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val density = LocalDensity.current
-    val pressTranslatePx = with(density) { 1.dp.toPx() }
+    val pressTranslatePx = with(density) { KEY_BOTTOM_RIM.toPx() }
 
     Box(
         modifier = modifier
@@ -1393,11 +1399,11 @@ private fun TactileKeycapSurface(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(bottom = if (isPressed) 0.dp else KEY_BOTTOM_RIM)
+                .padding(bottom = KEY_BOTTOM_RIM)
                 .clip(shape)
                 .background(faceColor)
                 .then(
-                    if (borderColor != Color.Transparent) {
+                    if (borderWidth > 0.dp && borderColor != Color.Transparent) {
                         Modifier.border(borderWidth, borderColor, shape)
                     } else {
                         Modifier
@@ -1415,7 +1421,8 @@ private fun QwertyKeyMagnifierBubble(
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
     val density = LocalDensity.current
-    val bubbleWidthDp = 46.dp
+    val strip = preview.strip
+    val bubbleWidthDp = if (strip == null) 46.dp else with(density) { (strip.items.size * strip.step).toDp() }
     val bubbleHeightDp = 48.dp
     val bubbleWidthPx = with(density) { bubbleWidthDp.toPx() }
     val bubbleHeightPx = with(density) { bubbleHeightDp.toPx() }
@@ -1424,7 +1431,8 @@ private fun QwertyKeyMagnifierBubble(
     val minTopYInRootPx = with(density) { (-41).dp.roundToPx() }
 
     val maxX = (rootWidthPx - bubbleWidthPx.roundToInt() - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-    val offsetX = (preview.centerXInRootPx - bubbleWidthPx / 2f).roundToInt().coerceIn(edgeMarginPx, maxX)
+    val anchor = if (strip == null) bubbleWidthPx / 2f else (strip.home + 0.5f) * strip.step
+    val offsetX = (preview.centerXInRootPx - anchor).roundToInt().coerceIn(edgeMarginPx, maxX)
     val offsetY = (preview.keyTopInRootPx - bubbleHeightPx + overlapPx).roundToInt()
         .coerceAtLeast(minTopYInRootPx)
 
@@ -1435,19 +1443,35 @@ private fun QwertyKeyMagnifierBubble(
             .zIndex(12f)
             .offset { IntOffset(offsetX, offsetY) }
             .size(width = bubbleWidthDp, height = bubbleHeightDp)
-            .shadow(elevation = 6.dp, shape = bubbleShape, clip = false)
+            .keyboardReveal(preview.token to (strip != null), preview = true)
+            .shadow(elevation = 3.dp, shape = bubbleShape, clip = false)
             .clip(bubbleShape)
             .background(palette.keyPopupBg)
             .border(0.85.dp, palette.keyBorder, bubbleShape),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = preview.label,
-            color = palette.keyTextPrimary,
-            fontSize = 24.sp,
-            fontWeight = FontWeight.Medium,
-            maxLines = 1
-        )
+        if (strip != null) {
+            Row(Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
+                strip.items.forEachIndexed { i, item ->
+                    val selected = i == preview.selected
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().padding(3.dp).clip(RoundedCornerShape(8.dp))
+                            .background(if (selected) palette.panelAccentSolid else Color.Transparent),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(item, fontSize = 20.sp, color = if (selected) palette.onPrimaryMic else palette.keyTextPrimary)
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = preview.label,
+                color = palette.keyTextPrimary,
+                fontSize = 24.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -1471,7 +1495,11 @@ private fun QwertyCharKey(
     keyIdOverride: String? = null,
     onPressPreviewStart: ((String, Offset, IntSize) -> Long)? = null,
     onPressPreviewEnd: ((Long) -> Unit)? = null,
-    onClick: () -> Unit,
+    createStrip: ((Float) -> SymbolStrip?)? = null,
+    onStripPreview: ((Long, SymbolStrip, Int) -> Unit)? = null,
+    quickStrip: SymbolStrip? = null,
+    onStripCommit: ((String) -> Unit)? = null,
+    onClick: (Boolean) -> Unit,
     onSwipeUp: (() -> Unit)? = null,
     onSwipeDown: (() -> Unit)? = null,
     onLongPress: (() -> Unit)? = null
@@ -1481,9 +1509,10 @@ private fun QwertyCharKey(
     val density = LocalDensity.current
     val keyFeedback = LocalKeyFeedbackTrigger.current
     val hostView = LocalView.current
-    val touchSlopPx = with(density) { 28.dp.toPx() }
-    val swipeUpThresholdPx = with(density) { ImeLogic.SECONDARY_KEY_SWIPE_UP_DP.dp.toPx() }
-
+    val currentQuickStrip by rememberUpdatedState(quickStrip)
+    val stripFactory by rememberUpdatedState(createStrip)
+    val showStrip by rememberUpdatedState(onStripPreview)
+    val commitStrip by rememberUpdatedState(onStripCommit)
     val currentLabel by rememberUpdatedState(label)
     val currentSwipeUpBadge by rememberUpdatedState(swipeUpPreviewBadge)
     val currentSwipeDownBadge by rememberUpdatedState(swipeDownPreviewBadge)
@@ -1496,12 +1525,13 @@ private fun QwertyCharKey(
     val currentOnPreviewEnd by rememberUpdatedState(onPressPreviewEnd)
 
     var isPressed by remember { mutableStateOf(false) }
+    var flickLabel by remember { mutableStateOf<String?>(null) }
     var keyCapOriginInWindow by remember { mutableStateOf(Offset.Zero) }
     var keyCapSizePx by remember { mutableStateOf(IntSize.Zero) }
 
     Box(
         modifier = modifier
-            .pointerInput(Unit) {
+            .pointerInput(swipeUpPreviewBadge, swipeDownPreviewBadge, keyIdOverride) {
                 coroutineScope {
                     val outerScope = this
                     awaitEachGesture {
@@ -1510,30 +1540,44 @@ private fun QwertyCharKey(
                         val startPos = down.position
                         isPressed = true
                         keyFeedback.onTouchFeedback(HapticTier.ALPHA_KEY, hostView, KeySoundType.STANDARD, true)
-                        var previewToken = currentOnPreviewStart?.invoke(
+                        val quick = currentQuickStrip
+                        var previewToken = if (quick != null) 0L else currentOnPreviewStart?.invoke(
                             currentLabel,
                             keyCapOriginInWindow,
                             keyCapSizePx
                         ) ?: 0L
                         var gestureFired = false
+                        val flick = KeyFlick(size.height.toFloat(), density.density, currentOnSwipeUp != null, currentOnSwipeDown != null)
+                        var strip: SymbolStrip? = null
+                        var selected = 0
                         var cancelled = false
+                        var browsed = false
 
-                        val longJob: Job? = if (currentOnLongPress != null) {
+                        val longJob: Job? = if (currentOnLongPress != null || quick != null) {
                             outerScope.launch {
                                 delay(KEY_LONG_PRESS_MS)
                                 if (!cancelled && !gestureFired) {
                                     gestureFired = true
                                     keyFeedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, hostView, KeySoundType.NONE, false)
-                                    currentOnPreviewEnd?.invoke(previewToken)
-                                    val badge = currentLongPressBadge
-                                    if (!badge.isNullOrEmpty()) {
-                                        previewToken = currentOnPreviewStart?.invoke(
-                                            badge,
-                                            keyCapOriginInWindow,
-                                            keyCapSizePx
-                                        ) ?: 0L
+                                    if (quick != null) {
+                                        previewToken = currentOnPreviewStart?.invoke(currentLabel, keyCapOriginInWindow, keyCapSizePx) ?: 0L
                                     }
-                                    currentOnLongPress?.invoke()
+                                    val choices = quick ?: if (previewToken != 0L) stripFactory?.invoke(
+                                        keyCapOriginInWindow.x + keyCapSizePx.width / 2f
+                                    ) else null
+                                    if (choices != null) {
+                                        strip = choices
+                                        selected = choices.home
+                                        val initial = if (choices === quick) choices.withHomeLabel(currentLongPressBadge ?: currentLabel) else choices
+                                        showStrip?.invoke(previewToken, initial, selected)
+                                    } else {
+                                        currentOnPreviewEnd?.invoke(previewToken)
+                                        val badge = currentLongPressBadge
+                                        if (!badge.isNullOrEmpty()) {
+                                            previewToken = currentOnPreviewStart?.invoke(badge, keyCapOriginInWindow, keyCapSizePx) ?: 0L
+                                        }
+                                        currentOnLongPress?.invoke()
+                                    }
                                 }
                             }
                         } else {
@@ -1544,7 +1588,7 @@ private fun QwertyCharKey(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null) {
+                                if (change == null || change.isConsumed) {
                                     cancelled = true
                                     break
                                 }
@@ -1552,60 +1596,57 @@ private fun QwertyCharKey(
                                 val dx = pos.x - startPos.x
                                 val dy = pos.y - startPos.y
 
-                                // Swipe-up trigger (>= 18.dp upward & vertical-dominant), cancels long-press timer
-                                if (
-                                    !gestureFired &&
-                                    !cancelled &&
-                                    currentOnSwipeUp != null &&
-                                    dy <= -swipeUpThresholdPx &&
-                                    abs(dy) > abs(dx)
-                                ) {
-                                    gestureFired = true
-                                    longJob?.cancel()
-                                    change.consume()
-                                    keyFeedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, hostView, KeySoundType.NONE, false)
-                                    currentOnPreviewEnd?.invoke(previewToken)
-                                    val badge = currentSwipeUpBadge
-                                    if (!badge.isNullOrEmpty()) {
-                                        previewToken = currentOnPreviewStart?.invoke(
-                                            badge,
-                                            keyCapOriginInWindow,
-                                            keyCapSizePx
-                                        ) ?: 0L
+                                if (!gestureFired && flick.phase == KeyFlick.Phase.TAP) {
+                                    if (quick != null && quick.startsInward(dx, dy)) {
+                                        longJob?.cancel()
+                                        previewToken = currentOnPreviewStart?.invoke(currentLabel, keyCapOriginInWindow, keyCapSizePx) ?: 0L
+                                        if (previewToken == 0L) {
+                                            cancelled = true
+                                            break
+                                        }
+                                        strip = quick
+                                        selected = quick.home
+                                        gestureFired = true
                                     }
-                                    currentOnSwipeUp?.invoke()
-                                } else if (
-                                    !gestureFired &&
-                                    !cancelled &&
-                                    currentOnSwipeDown != null &&
-                                    dy >= swipeUpThresholdPx &&
-                                    abs(dy) > abs(dx)
-                                ) {
-                                    gestureFired = true
-                                    longJob?.cancel()
-                                    change.consume()
-                                    keyFeedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, hostView, KeySoundType.NONE, false)
-                                    currentOnPreviewEnd?.invoke(previewToken)
-                                    val badge = currentSwipeDownBadge
-                                    if (!badge.isNullOrEmpty()) {
-                                        previewToken = currentOnPreviewStart?.invoke(
-                                            badge,
-                                            keyCapOriginInWindow,
-                                            keyCapSizePx
-                                        ) ?: 0L
+                                }
+                                val choices = strip
+                                if (choices != null) {
+                                    if (abs(dy) > size.height * 1.65f) {
+                                        cancelled = true
+                                        break
                                     }
-                                    currentOnSwipeDown?.invoke()
-                                } else if (
-                                    !gestureFired &&
-                                    (pos.x < -touchSlopPx ||
-                                        pos.x > size.width + touchSlopPx ||
-                                        pos.y < -touchSlopPx ||
-                                        pos.y > size.height + touchSlopPx)
-                                ) {
-                                    cancelled = true
-                                    longJob?.cancel()
-                                    isPressed = false
-                                    currentOnPreviewEnd?.invoke(previewToken)
+                                    val next = choices.stableIndex(dx, selected)
+                                    if (next != selected) {
+                                        selected = next
+                                        browsed = true
+                                        showStrip?.invoke(previewToken, choices, selected)
+                                        keyFeedback.onTouchFeedback(HapticTier.CURSOR_TICK, hostView, KeySoundType.NONE, false)
+                                    }
+                                    change.consume()
+                                } else if (!gestureFired) {
+                                    val before = flick.phase
+                                    val phase = flick.move(dx, dy, change.uptimeMillis - down.uptimeMillis)
+                                    if (flick.suppressHold) longJob?.cancel()
+                                    if (phase == KeyFlick.Phase.CANCELLED) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (phase != before) {
+                                        longJob?.cancel()
+                                        keyFeedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, hostView, KeySoundType.NONE, false)
+                                        val badge = if (phase == KeyFlick.Phase.UP) currentSwipeUpBadge else currentSwipeDownBadge
+                                        flickLabel = badge?.takeIf { it.isNotBlank() }
+                                        currentOnPreviewEnd?.invoke(previewToken)
+                                        if (!badge.isNullOrEmpty()) {
+                                            previewToken = currentOnPreviewStart?.invoke(badge, keyCapOriginInWindow, keyCapSizePx) ?: 0L
+                                        }
+                                    } else if (phase == KeyFlick.Phase.TAP && !flick.acceptsTap(
+                                            pos.x, pos.y, size.width, size.height, change.uptimeMillis - down.uptimeMillis
+                                        ) && !(change.pressed && flick.suppressHold && abs(dy) > abs(dx))) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (phase != KeyFlick.Phase.TAP) change.consume()
                                 }
                                 if (!change.pressed) {
                                     change.consume()
@@ -1614,12 +1655,25 @@ private fun QwertyCharKey(
                             }
                         } finally {
                             isPressed = false
+                            flickLabel = null
                             longJob?.cancel()
                             currentOnPreviewEnd?.invoke(previewToken)
                         }
 
-                        if (!cancelled && !gestureFired) {
-                            currentOnClick()
+                        if (!cancelled) {
+                            val choices = strip
+                            when {
+                                choices != null && choices === quick && selected == choices.home && browsed -> Unit
+                                choices != null && selected == choices.home -> currentOnLongPress?.invoke()
+                                choices != null -> commitStrip?.invoke(choices.items[selected])
+                                flick.phase == KeyFlick.Phase.UP -> currentOnSwipeUp?.invoke()
+                                flick.phase == KeyFlick.Phase.DOWN -> currentOnSwipeDown?.invoke()
+                                !gestureFired -> {
+                                    val pitch = size.width * visualWidthFraction
+                                    val left = if (visualAlignment == Alignment.CenterEnd) size.width - pitch else 0f
+                                    currentOnClick(FlypyHints.preferNextKey(startPos.x - left, pitch))
+                                }
+                            }
                         }
                     }
                 }
@@ -1639,17 +1693,26 @@ private fun QwertyCharKey(
             TactileKeycapSurface(
                 isPressed = isPressed,
                 cornerRadius = cornerRadius,
-                faceColor = if (isPressed) palette.keyCapSecondaryBg else palette.keyCapBg,
-                borderColor = palette.keyBorder.copy(alpha = if (palette.isDark) 0.58f else 0.50f),
+                faceColor = when {
+                    flickLabel != null -> palette.panelAccentSolid
+                    isPressed -> palette.keyCapSecondaryBg
+                    else -> palette.keyCapBg
+                },
                 shadowColor = palette.keyShadow
             ) {
+                val selected = flickLabel
+                if (selected != null) {
+                    Text(selected, color = palette.onPrimaryMic, fontSize = if (selected.length > 1) 15.sp else 23.sp,
+                        fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.align(Alignment.Center))
+                    return@TactileKeycapSurface
+                }
                 val hasTopCenterBadge = topCenterBadge && !swipeUpBadge.isNullOrEmpty()
                 if (!swipeUpBadge.isNullOrEmpty()) {
                     val isPairedWide = topCenterBadge && swipeUpBadge.length >= 2 &&
                         swipeUpBadge.any { it.code > 0x7F }
                     val badgeSp = when {
                         highlightSwipeUpBadge -> (10.8f * metrics.widthScale).sp
-                        topCenterBadge -> (10.2f * metrics.widthScale).sp
+                        topCenterBadge -> (11.5f * metrics.widthScale).sp
                         else -> (9.0f * metrics.widthScale).sp
                     }
                     Text(
@@ -1658,7 +1721,7 @@ private fun QwertyCharKey(
                             color = if (highlightSwipeUpBadge) {
                                 palette.keyTextPrimary
                             } else {
-                                palette.keyTextMuted.copy(alpha = if (topCenterBadge) 0.86f else 0.74f)
+                                palette.keyTextMuted.copy(alpha = if (topCenterBadge) 1f else 0.74f)
                             },
                             fontSize = badgeSp,
                             lineHeight = (badgeSp.value + 1.5f).sp,
@@ -1684,7 +1747,7 @@ private fun QwertyCharKey(
                     label == "，" || label == "。" -> (-1).dp
                     // Shift primary letter gently down ONLY when top-center badge is visible;
                     // restores exact center (`0.dp`) when badge is hidden!
-                    hasTopCenterBadge -> 3.8.dp
+                    hasTopCenterBadge -> 4.5.dp
                     else -> 0.dp
                 }
                 Text(
@@ -1739,6 +1802,7 @@ private fun QwertySpaceBarKey(
     onLongPressToggleLanguage: (() -> Unit)? = null,
     onHoldStartInPlaceVoice: (() -> Unit)? = null,
     onHoldReleaseInPlaceVoice: (() -> Unit)? = null,
+    onCancelInPlaceVoice: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
@@ -1755,11 +1819,13 @@ private fun QwertySpaceBarKey(
     val currentOnLongPressToggleLanguage by rememberUpdatedState(onLongPressToggleLanguage)
     val currentOnHoldStartVoice by rememberUpdatedState(onHoldStartInPlaceVoice)
     val currentOnHoldReleaseVoice by rememberUpdatedState(onHoldReleaseInPlaceVoice)
+    val cancelVoice by rememberUpdatedState(onCancelInPlaceVoice)
     val currentSpaceAction by rememberUpdatedState(spaceLongPressAction)
     val currentFiveKeyBottomRow by rememberUpdatedState(fiveKeyBottomRow)
     var isPressed by remember { mutableStateOf(false) }
     var isCursorSliding by remember { mutableStateOf(false) }
     var isVoiceHolding by remember { mutableStateOf(false) }
+    var cancelHover by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -1777,7 +1843,8 @@ private fun QwertySpaceBarKey(
                         var swipedUp = false
                         var holdTriggered = false
                         var voiceHoldStarted = false
-                        var voiceHoldReleased = false
+                        val voiceDrag = VoiceDrag()
+                        var released = false
                         var cancelled = false
                         isPressed = true
                         isCursorSliding = false
@@ -1815,10 +1882,18 @@ private fun QwertySpaceBarKey(
                             while (true) {
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == down.id }
-                                if (change == null) {
+                                if (change == null || change.isConsumed) {
                                     cancelled = true
                                     holdJob?.cancel()
                                     break
+                                }
+                                if (voiceHoldStarted) {
+                                    cancelHover = voiceDrag.move((change.position.x - startPos.x) / density.density,
+                                        (change.position.y - startPos.y) / density.density)
+                                    released = !change.pressed
+                                    change.consume()
+                                    if (released) break
+                                    continue
                                 }
                                 val pos = change.position
                                 val totalDx = pos.x - startX
@@ -1845,7 +1920,9 @@ private fun QwertySpaceBarKey(
                                     change.consume()
                                     keyFeedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, view, KeySoundType.NONE, false)
                                     currentOnLongPressToggleLanguage?.invoke()
-                                } else if (!holdTriggered && !swipedUp && !slidingActive && abs(totalDx) >= slideActivatePx) {
+                                } else if (!cancelled && !holdTriggered && !swipedUp && !slidingActive &&
+                                    shouldStartCursorSlide(totalDx, totalDy, slideActivatePx)
+                                ) {
                                     slidingActive = true
                                     isCursorSliding = true
                                     holdJob?.cancel()
@@ -1885,10 +1962,11 @@ private fun QwertySpaceBarKey(
                             isCursorSliding = false
                             isVoiceHolding = false
                             holdJob?.cancel()
-                            if (voiceHoldStarted && !voiceHoldReleased) {
-                                voiceHoldReleased = true
-                                currentOnHoldReleaseVoice?.invoke()
+                            if (voiceHoldStarted) {
+                                if (voiceDrag.shouldCancel(released)) cancelVoice()
+                                else currentOnHoldReleaseVoice?.invoke()
                             }
+                            cancelHover = false
                         }
 
                         if (!cancelled && !slidingActive && !swipedUp && !holdTriggered) {
@@ -1905,11 +1983,7 @@ private fun QwertySpaceBarKey(
             isPressed -> palette.keyCapSecondaryBg
             else -> palette.keyCapBg
         }
-        val borderColor = if (activeSpaceVoice) {
-            palette.panelAccentSolid.copy(alpha = 0.68f)
-        } else {
-            palette.keyBorder.copy(alpha = if (palette.isDark) 0.58f else 0.50f)
-        }
+        val borderColor = if (activeSpaceVoice) palette.panelAccentSolid else Color.Transparent
         TactileKeycapSurface(
             isPressed = isPressed,
             cornerRadius = FUNC_KEY_CORNER,
@@ -1928,7 +2002,8 @@ private fun QwertySpaceBarKey(
                 else -> shortInputSchemeLabel(activeInputScheme, doublePinyinLayout)
             }
             val label = when {
-                activeSpaceVoice -> tr("🎙 聆听中 · 松手上屏", "🎙 Listening · Release", "🎙 聆聽中 · 放開上屏")
+            activeSpaceVoice && cancelHover -> tr("松手取消", "Cancel", "放開取消")
+            activeSpaceVoice -> tr("上滑取消", "Slide up", "上滑取消")
                 isCursorSliding -> tr("‹ 滑动移光标 ›", "‹ Slide cursor ›", "‹ 滑動移游標 ›")
                 else -> ImeLogic.resolveQwertySpaceBarLabel(
                     lang = spaceLang,
@@ -1993,7 +2068,6 @@ private fun QwertyFunctionKey(
             isPressed = isPressed,
             cornerRadius = FUNC_KEY_CORNER,
             faceColor = if (isPressed) palette.keyBorder else palette.keyCapSecondaryBg,
-            borderColor = palette.keyBorder.copy(alpha = 0.65f),
             shadowColor = palette.keyShadow
         ) {
             Text(
@@ -2016,7 +2090,6 @@ private fun QwertyFunctionKey(
 @Composable
 private fun QwertySymbolEmojiKey(
     label: String,
-    topBadge: String,
     verticalCellPad: Dp = KEY_CELL_VPAD_5ROW,
     modifier: Modifier = Modifier,
     onTap: () -> Unit,
@@ -2107,35 +2180,18 @@ private fun QwertySymbolEmojiKey(
             isPressed = isPressed,
             cornerRadius = FUNC_KEY_CORNER,
             faceColor = if (isPressed) palette.keyBorder else palette.keyCapSecondaryBg,
-            borderColor = palette.keyBorder.copy(alpha = 0.65f),
             shadowColor = palette.keyShadow
         ) {
-            Text(
-                text = topBadge,
-                style = TextStyle(
-                    color = palette.keyTextMuted.copy(alpha = 0.82f),
-                    fontSize = (9.5f * metrics.widthScale).sp,
-                    lineHeight = (11f * metrics.widthScale).sp,
-                    fontWeight = FontWeight.SemiBold,
-                    platformStyle = PlatformTextStyle(includeFontPadding = false)
-                ),
-                maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 2.dp)
-            )
             Text(
                 text = label,
                 style = TextStyle(
                     color = palette.keyTextPrimary,
-                    fontSize = (12.5f * metrics.keyFontScale).sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = (14f * metrics.keyFontScale).sp,
+                    fontWeight = FontWeight.Medium,
                     platformStyle = PlatformTextStyle(includeFontPadding = false)
                 ),
                 maxLines = 1,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .offset(y = 3.5.dp)
+                modifier = Modifier.align(Alignment.Center)
             )
         }
     }
@@ -2176,7 +2232,7 @@ private fun QwertyShiftKey(
         isClearCodeMode -> palette.keyTextPrimary.copy(alpha = 0.38f)
         shiftState == ShiftKeyState.CAPS_LOCK -> Color.Transparent
         shiftState == ShiftKeyState.ONCE -> palette.keyTextPrimary.copy(alpha = 0.55f)
-        else -> palette.keyBorder.copy(alpha = 0.65f)
+        else -> Color.Transparent
     }
     val textColor = when {
         isClearCodeMode -> palette.keyTextPrimary
@@ -2199,8 +2255,7 @@ private fun QwertyShiftKey(
             cornerRadius = FUNC_KEY_CORNER,
             faceColor = bgColor,
             borderColor = borderColor,
-            shadowColor = palette.keyShadow,
-            borderWidth = if (shiftState == ShiftKeyState.ONCE) 1.3.dp else 0.65.dp
+            shadowColor = palette.keyShadow
         ) {
             if (isClearCodeMode) {
                 Text(
@@ -2219,7 +2274,11 @@ private fun QwertyShiftKey(
                 }
                 Icon(
                     imageVector = shiftIcon,
-                    contentDescription = "Shift 大小写切换",
+                    contentDescription = when (shiftState) {
+                        ShiftKeyState.CAPS_LOCK -> tr("大写已锁定，点击解锁", "Caps Lock on, tap to unlock", "大寫已鎖定，點擊解鎖")
+                        ShiftKeyState.ONCE -> tr("下一字母大写", "Next letter uppercase", "下一字母大寫")
+                        ShiftKeyState.OFF -> tr("大写，双击锁定", "Shift, double tap to lock", "大寫，雙擊鎖定")
+                    },
                     tint = textColor,
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -2242,121 +2301,71 @@ private fun QwertyRepeatingBackspaceKey(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
-    val density = LocalDensity.current
-    val keyFeedback = LocalKeyFeedbackTrigger.current
-    val hostView = LocalView.current
-    val swipeThresholdPx = with(density) { 22.dp.toPx() }
-
-    val currentOnBackspace by rememberUpdatedState(onBackspace)
-    val currentOnBackspaceRepeat by rememberUpdatedState(onBackspaceRepeat)
-    val currentOnSwipeUpAction by rememberUpdatedState(onSwipeUpAction)
-    val currentOnSwipeDownAction by rememberUpdatedState(onSwipeDownAction)
-    var isHolding by remember { mutableStateOf(false) }
+    var gesture by remember { mutableStateOf(DeleteGesture.IDLE) }
+    val isHolding = gesture != DeleteGesture.IDLE
+    val preview = when (gesture) {
+        DeleteGesture.UP -> swipeUpBadge
+        DeleteGesture.DOWN -> swipeDownBadge.ifEmpty { swipeUpBadge }
+        else -> ""
+    }
 
     Box(
         modifier = modifier
-            .pointerInput(Unit) {
-                coroutineScope {
-                    val outerScope = this
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        down.consume()
-                        val startPos = down.position
-                        isHolding = true
-                        keyFeedback.onTouchFeedback(HapticTier.FUNCTION_KEY, hostView, KeySoundType.DELETE, true)
-                        var swipedVertical = BackspaceVerticalSwipe.NONE
-                        var repeatStarted = false
-
-                        val repeatJob = outerScope.launch {
-                            delay(320L)
-                            if (swipedVertical == BackspaceVerticalSwipe.NONE) {
-                                repeatStarted = true
-                                var tick = 0
-                                while (isActive && swipedVertical == BackspaceVerticalSwipe.NONE) {
-                                    tick++
-                                    keyFeedback.onTouchFeedback(HapticTier.CURSOR_TICK, hostView, KeySoundType.DELETE, true)
-                                    currentOnBackspaceRepeat(tick)
-                                    delay(48L)
-                                }
-                            }
-                        }
-                        try {
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                val dx = change.position.x - startPos.x
-                                val dy = change.position.y - startPos.y
-                                if (!repeatStarted && swipedVertical == BackspaceVerticalSwipe.NONE) {
-                                    val classified = ImeLogic.classifyBackspaceVerticalSwipe(
-                                        dxPx = dx,
-                                        dyPx = dy,
-                                        thresholdPx = swipeThresholdPx
-                                    )
-                                    if (classified != BackspaceVerticalSwipe.NONE) {
-                                        swipedVertical = classified
-                                        repeatJob.cancel()
-                                        change.consume()
-                                        keyFeedback.onTouchFeedback(HapticTier.GESTURE_CONFIRM, hostView, KeySoundType.NONE, false)
-                                        when (classified) {
-                                            BackspaceVerticalSwipe.SWIPE_UP -> currentOnSwipeUpAction()
-                                            BackspaceVerticalSwipe.SWIPE_DOWN -> currentOnSwipeDownAction()
-                                            BackspaceVerticalSwipe.NONE -> Unit
-                                        }
-                                    }
-                                }
-                                if (!change.pressed) {
-                                    change.consume()
-                                    break
-                                }
-                            }
-                        } finally {
-                            isHolding = false
-                            repeatJob.cancel()
-                        }
-
-                        if (swipedVertical == BackspaceVerticalSwipe.NONE && !repeatStarted) {
-                            currentOnBackspace()
-                        }
-                    }
-                }
-            }
+            .backspaceGestures(
+                swipeDistance = 22.dp,
+                onState = { gesture = it },
+                onTap = onBackspace,
+                onRepeat = onBackspaceRepeat,
+                onUp = onSwipeUpAction,
+                onDown = onSwipeDownAction
+            )
             .padding(horizontal = KEY_CELL_HPAD, vertical = verticalCellPad)
     ) {
         TactileKeycapSurface(
             isPressed = isHolding,
             cornerRadius = FUNC_KEY_CORNER,
             faceColor = if (isHolding) palette.keyBorder else palette.keyCapSecondaryBg,
-            borderColor = palette.keyBorder.copy(alpha = 0.65f),
             shadowColor = palette.keyShadow
         ) {
-            Text(
-                text = swipeUpBadge,
-                color = palette.keyTextMuted.copy(alpha = 0.56f),
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 1.5.dp, end = 3.5.dp)
-            )
-            if (swipeDownBadge.isNotEmpty()) {
+            if (preview.isNotEmpty()) {
                 Text(
-                    text = swipeDownBadge,
+                    text = preview,
+                    color = palette.panelAccent,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    modifier = Modifier.align(Alignment.Center)
+                )
+            } else {
+                Text(
+                    text = swipeUpBadge,
                     color = palette.keyTextMuted.copy(alpha = 0.56f),
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(bottom = 1.5.dp, end = 3.5.dp)
+                        .align(Alignment.TopEnd)
+                        .padding(top = 1.5.dp, end = 3.5.dp)
+                )
+                if (swipeDownBadge.isNotEmpty()) {
+                    Text(
+                        text = swipeDownBadge,
+                        color = palette.keyTextMuted.copy(alpha = 0.56f),
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 1.5.dp, end = 3.5.dp)
+                    )
+                }
+                Icon(
+                    imageVector = TypeFreeIcons.Backspace,
+                    contentDescription = if (swipeUpBadge == "清") "退格删除（上滑清空输入框，下滑撤回恢复）" else "退格删除（上下滑撤回上屏）",
+                    tint = palette.keyTextPrimary,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(19.dp)
                 )
             }
-            Icon(
-                imageVector = TypeFreeIcons.Backspace,
-                contentDescription = if (swipeUpBadge == "清") "退格删除（上滑清空输入框，下滑撤回恢复）" else "退格删除（上下滑撤回上屏）",
-                tint = palette.keyTextPrimary,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(19.dp)
-            )
         }
     }
 }

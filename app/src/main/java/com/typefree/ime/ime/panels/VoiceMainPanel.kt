@@ -36,6 +36,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.typefree.ime.ime.VoiceDrag
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -118,6 +121,8 @@ fun VoiceMainPanel(
     val currentOnSwipeToTab by rememberUpdatedState(onSwipeToTab)
     val currentOnMicDown by rememberUpdatedState(onMicPressDown)
     val currentOnMicUp by rememberUpdatedState(onMicPressUp)
+    val currentCancel by rememberUpdatedState(onCancelRecording)
+    var cancelHover by remember { mutableStateOf(false) }
     val currentOnEnterArc by rememberUpdatedState(onEnterArcTranslate)
     val currentOnUpdateArc by rememberUpdatedState(onUpdateArcTranslate)
     val currentOnReleaseArc by rememberUpdatedState(onReleaseArcTranslate)
@@ -191,7 +196,7 @@ fun VoiceMainPanel(
             else -> if (settings.whisperModeEnabled) {
                 tr("轻声耳语高敏模式 · 靠近麦克风轻声说", "Whisper mode · Speak softly near mic", "輕聲耳語高敏模式 · 靠近麥克風輕聲說")
             } else {
-                tr("Tap to speak · 轻点说话 / 上滑快译", "Hold or tap to speak · Swipe up to translate", "輕點說話 / 上滑快譯")
+                tr("按住说话 · 左滑取消 · 上滑快译", "Hold to speak · Left to cancel · Up to translate", "按住說話 · 左滑取消 · 上滑快譯")
             }
         }
 
@@ -277,41 +282,51 @@ fun VoiceMainPanel(
                         val initialTargetIdx = targets.indexOf(currentSettingsState.activeTranslateTarget)
                             .let { if (it >= 0) it else 0 }
 
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            val pointerChange = event.changes.firstOrNull { it.id == down.id }
-                                ?: event.changes.firstOrNull()
-                                ?: break
+                        val drag = VoiceDrag(allowUp = false)
+                        var released = false
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pointerChange = event.changes.firstOrNull { it.id == down.id }
+                                    ?: break
 
-                            val dx = pointerChange.position.x - startPos.x
-                            val dy = pointerChange.position.y - startPos.y
+                                val dx = pointerChange.position.x - startPos.x
+                                val dy = pointerChange.position.y - startPos.y
 
-                            if (!inArcMode && ImeLogic.shouldEnterArcTranslate(dy, arcTriggerPx)) {
-                                inArcMode = true
-                                currentOnEnterArc(startedFromHandsFree)
+                                if (pointerChange.isConsumed) break
+                                if (!inArcMode && !startedFromHandsFree) {
+                                    cancelHover = drag.move(dx / density.density, dy / density.density)
+                                }
+                                if (!cancelHover && !inArcMode && ImeLogic.shouldEnterArcTranslate(dy, arcTriggerPx)) {
+                                    inArcMode = true
+                                    currentOnEnterArc(startedFromHandsFree)
+                                }
+
+                                if (inArcMode) {
+                                    val selectedIdx = ImeLogic.computeArcWheelIndex(
+                                        initialIndex = initialTargetIdx,
+                                        targetCount = targets.size,
+                                        dragOffsetX = dx,
+                                        stepPx = arcStepPx
+                                    )
+                                    val cancelHovered = ImeLogic.isInArcCancelZone(dy, arcCancelPx)
+                                    currentOnUpdateArc(targets[selectedIdx], cancelHovered)
+                                }
+                                pointerChange.consume()
+                                if (!pointerChange.pressed) {
+                                    released = true
+                                    break
+                                }
                             }
-
-                            if (inArcMode) {
-                                val selectedIdx = ImeLogic.computeArcWheelIndex(
-                                    initialIndex = initialTargetIdx,
-                                    targetCount = targets.size,
-                                    dragOffsetX = dx,
-                                    stepPx = arcStepPx
-                                )
-                                val cancelHovered = ImeLogic.isInArcCancelZone(dy, arcCancelPx)
-                                currentOnUpdateArc(targets[selectedIdx], cancelHovered)
+                        } finally {
+                            cancelHover = false
+                            when {
+                                !released && startedFromHandsFree && !inArcMode -> Unit
+                                drag.shouldCancel(released) -> currentCancel()
+                                inArcMode -> currentOnReleaseArc()
+                                startedFromHandsFree -> currentOnFinishHandsFree()
+                                else -> currentOnMicUp()
                             }
-
-                            if (event.changes.all { !it.pressed }) {
-                                event.changes.forEach { it.consume() }
-                                break
-                            }
-                        }
-
-                        when {
-                            inArcMode -> currentOnReleaseArc()
-                            startedFromHandsFree -> currentOnFinishHandsFree()
-                            else -> currentOnMicUp()
                         }
                     }
                 },
@@ -411,8 +426,8 @@ fun VoiceMainPanel(
                 } else {
                     Text(
                         text = when {
-                            phase is VoicePhase.Recording ->
-                                tr("松手完成 · 上滑选语言快译", "Listening… Release to finish", "放開完成 · 上滑選語言快譯")
+                            cancelHover -> tr("松手取消 · 滑回继续", "Release to cancel · Slide back to resume", "放開取消 · 滑回繼續")
+                            phase is VoicePhase.Recording -> tr("松手完成 · 左滑取消 · 上滑快译", "Release to finish · Left to cancel", "放開完成 · 左滑取消 · 上滑快譯")
                             else -> tr("正在处理语音...", "Polishing…", "正在處理語音...")
                         },
                         color = palette.keyTextMuted,

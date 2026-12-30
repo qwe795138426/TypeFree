@@ -260,6 +260,79 @@ object SettingsSearchCatalog {
             )
         ),
         SettingsSearchEntry(
+            id = "kb_context_punct",
+            titleZh = "智能半角标点",
+            titleEn = "Contextual punctuation",
+            titleTw = "智慧半形標點",
+            subtitleZh = "网址、邮箱和数字后自动使用半角标点",
+            subtitleEn = "Use ASCII punctuation in URLs, email and decimals",
+            subtitleTw = "網址、信箱和數字後自動使用半形標點",
+            breadcrumbZh = "键盘 › 方案 › 常用习惯",
+            breadcrumbEn = "Keyboard › Schemes › Habits",
+            breadcrumbTw = "鍵盤 › 方案 › 常用習慣",
+            keywords = listOf("智能标点", "半角标点", "小数点", "网址标点", "decimal"),
+            target = SettingsSearchTarget(
+                tab = AppDestinations.TAB_KEYBOARD,
+                keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
+                anchorId = SettingAnchorId.KB_CONTEXT_PUNCT
+            )
+        ),
+        SettingsSearchEntry(
+            id = "kb_cloud_full",
+            titleZh = "Google 云拼音",
+            titleEn = "Google cloud Pinyin",
+            titleTw = "Google 雲拼音",
+            subtitleZh = "开启后将当前全拼发送给 Google",
+            subtitleEn = "Send current full Pinyin to Google when enabled",
+            subtitleTw = "開啟後將目前全拼傳送給 Google",
+            breadcrumbZh = "键盘 › 方案 › 常用习惯",
+            breadcrumbEn = "Keyboard › Schemes › Habits",
+            breadcrumbTw = "鍵盤 › 方案 › 常用習慣",
+            keywords = listOf("全拼云候选", "云拼音", "google pinyin"),
+            target = SettingsSearchTarget(
+                tab = AppDestinations.TAB_KEYBOARD,
+                keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
+                anchorId = SettingAnchorId.KB_CLOUD_FULL
+            )
+        ),
+        SettingsSearchEntry(
+            id = "kb_cloud_flypy",
+            titleZh = "小鹤双拼云候选",
+            titleEn = "Cloud suggestions for Flypy",
+            titleTw = "小鶴雙拼雲候選",
+            subtitleZh = "开启后在本地转成全拼再发给 Google",
+            subtitleEn = "Convert Flypy locally and send Pinyin to Google when enabled",
+            subtitleTw = "開啟後在本機轉成全拼再傳送給 Google",
+            breadcrumbZh = "键盘 › 方案 › 常用习惯",
+            breadcrumbEn = "Keyboard › Schemes › Habits",
+            breadcrumbTw = "鍵盤 › 方案 › 常用習慣",
+            keywords = listOf("双拼云候选", "小鹤云拼音", "云输入", "flypy cloud"),
+            target = SettingsSearchTarget(
+                tab = AppDestinations.TAB_KEYBOARD,
+                keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
+                anchorId = SettingAnchorId.KB_CLOUD_FLYPY
+            )
+        ),
+        SettingsSearchEntry(
+            id = "kb_popup_preview",
+            titleZh = "按键放大与横滑选标点",
+            titleEn = "Key preview and punctuation slide",
+            titleTw = "按鍵放大與橫滑選標點",
+            subtitleZh = "按住逗号或句号，向空格滑选标点",
+            subtitleEn = "Hold comma or period and slide toward Space",
+            subtitleTw = "按住逗號或句號，向空白鍵滑選標點",
+            breadcrumbZh = "键盘 › 方案 › 高级调优",
+            breadcrumbEn = "Keyboard › Schemes › Advanced",
+            breadcrumbTw = "鍵盤 › 方案 › 進階調校",
+            keywords = listOf("横滑选标点", "按键气泡", "按键预览", "长按符号", "标点滑选", "滑选符号", "symbol strip"),
+            target = SettingsSearchTarget(
+                tab = AppDestinations.TAB_KEYBOARD,
+                keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
+                expandSectionId = SettingsExpandSectionIds.KB_KEY_DETAILS,
+                anchorId = SettingAnchorId.KB_POPUP_PREVIEW
+            )
+        ),
+        SettingsSearchEntry(
             id = "kb_default_chinese",
             titleZh = "打字面板默认开启中文",
             titleEn = "Default QWERTY to Chinese",
@@ -502,7 +575,7 @@ object SettingsSearchCatalog {
             target = SettingsSearchTarget(
                 tab = AppDestinations.TAB_KEYBOARD,
                 keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
-                expandSectionId = SettingsExpandSectionIds.KB_ADVANCED_TUNING,
+                expandSectionId = SettingsExpandSectionIds.KB_KEY_DETAILS,
                 anchorId = SettingAnchorId.KB_NUMBER_ROW
             ),
             inlineToggle = SettingsInlineToggle(
@@ -528,7 +601,7 @@ object SettingsSearchCatalog {
             target = SettingsSearchTarget(
                 tab = AppDestinations.TAB_KEYBOARD,
                 keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
-                expandSectionId = SettingsExpandSectionIds.KB_ADVANCED_TUNING,
+                expandSectionId = SettingsExpandSectionIds.KB_KEY_DETAILS,
                 anchorId = SettingAnchorId.KB_AUTO_NINE_GRID_NUMERIC
             )
         ),
@@ -550,7 +623,7 @@ object SettingsSearchCatalog {
             target = SettingsSearchTarget(
                 tab = AppDestinations.TAB_KEYBOARD,
                 keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
-                expandSectionId = SettingsExpandSectionIds.KB_ADVANCED_TUNING,
+                expandSectionId = SettingsExpandSectionIds.KB_KEY_DETAILS,
                 anchorId = SettingAnchorId.KB_BACKSPACE_SWIPE_CLEAR
             ),
             inlineToggle = SettingsInlineToggle(
@@ -576,7 +649,7 @@ object SettingsSearchCatalog {
             target = SettingsSearchTarget(
                 tab = AppDestinations.TAB_KEYBOARD,
                 keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
-                expandSectionId = SettingsExpandSectionIds.KB_ADVANCED_TUNING,
+                expandSectionId = SettingsExpandSectionIds.KB_KEY_DETAILS,
                 anchorId = SettingAnchorId.KB_INLINE_PREEDIT
             ),
             inlineToggle = SettingsInlineToggle(
@@ -602,7 +675,7 @@ object SettingsSearchCatalog {
             target = SettingsSearchTarget(
                 tab = AppDestinations.TAB_KEYBOARD,
                 keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
-                expandSectionId = SettingsExpandSectionIds.KB_ADVANCED_TUNING,
+                expandSectionId = SettingsExpandSectionIds.KB_ASSISTANCE,
                 anchorId = SettingAnchorId.KB_ENGLISH_ASSIST
             ),
             inlineToggle = SettingsInlineToggle(
@@ -628,7 +701,7 @@ object SettingsSearchCatalog {
             target = SettingsSearchTarget(
                 tab = AppDestinations.TAB_KEYBOARD,
                 keyboardSubTab = AppDestinations.SUBTAB_KB_SCHEME,
-                expandSectionId = SettingsExpandSectionIds.KB_ADVANCED_TUNING,
+                expandSectionId = SettingsExpandSectionIds.KB_ASSISTANCE,
                 anchorId = SettingAnchorId.KB_PASSIVE_CALCULATOR
             )
         ),
@@ -670,7 +743,7 @@ object SettingsSearchCatalog {
             breadcrumbEn = "Keyboard › Keys › 26-Key",
             breadcrumbTw = "鍵盤 › 按鍵 › 26 鍵",
             keywords = listOf(
-                "手势", "26键手势", "上滑", "下滑", "长按", "改键", "自定义按键", "空格旁符号", "编辑快捷键",
+                "手势", "26键手势", "上滑", "上滑符号", "上滑数字", "直滑", "上滑布局", "常用标点", "原版上滑", "下滑", "长按", "改键", "自定义按键", "空格旁符号", "编辑快捷键",
                 "sj", "ss", "sh", "xh", "ca", "gj", "gesture", "qwerty", "swipe"
             ),
             target = SettingsSearchTarget(
@@ -731,17 +804,17 @@ object SettingsSearchCatalog {
         // =====================================================================
         SettingsSearchEntry(
             id = "kb_dict_rime_ice",
-            titleZh = "雾凇拼音词库、腾讯扩展与 41448 大字集",
-            titleEn = "Rime-Ice, Tencent & 41448 Big Charset",
-            titleTw = "霧凇拼音詞庫、騰訊擴充與 41448 大字集",
-            subtitleZh = "按需下载完整雾凇词库、腾讯口语词向量与 4.6 万生僻姓氏大字集",
-            subtitleEn = "Download Full Rime-Ice lexicon, Tencent colloquial pack, and 41448 rare CJK set",
+            titleZh = "雾凇拼音、搜狗细胞词库、腾讯与大字集",
+            titleEn = "Rime-Ice, Sogou, Tencent & 41448",
+            titleTw = "霧凇拼音、搜狗細胞詞庫、騰訊與大字集",
+            subtitleZh = "下载流行新词、计算机词汇、成语俗语等，自动挂载",
+            subtitleEn = "Download and install trending words, computing terms or idioms",
             subtitleTw = "按需下載完整霧凇詞庫、騰訊口語詞向量與 4.6 萬生僻姓氏大字集",
             breadcrumbZh = "键盘 › 词库",
             breadcrumbEn = "Keyboard › Dicts",
             breadcrumbTw = "鍵盤 › 詞庫",
             keywords = listOf(
-                "雾凇", "雾凇词库", "拼音词库", "腾讯词库", "腾讯词向量", "41448", "大字集", "生僻字",
+                "搜狗词库", "搜狗", "细胞词库", "流行新词", "网络热词", "计算机词汇", "成语俗语", "sogou", "雾凇", "雾凇词库", "拼音词库", "腾讯词库", "腾讯词向量", "41448", "大字集", "生僻字",
                 "ws", "wsck", "tx", "dzj", "spz", "rime-ice", "tencent", "charset", "lexicon"
             ),
             target = SettingsSearchTarget(
@@ -756,14 +829,14 @@ object SettingsSearchCatalog {
             titleZh = "导入自定义拼音词库",
             titleEn = "Import Custom Pinyin Dictionary",
             titleTw = "匯入自訂拼音詞庫",
-            subtitleZh = "导入 .dict.yaml / .tsv / .txt 词库文件，全拼/双拼/九键通用",
-            subtitleEn = "Mount custom .dict.yaml, .tsv, or .txt dictionaries across Pinyin schemes",
-            subtitleTw = "匯入 .dict.yaml / .tsv / .txt 詞庫檔案，全拼/雙拼/九鍵通用",
+            subtitleZh = "导入 搜狗 .scel / .dict.yaml / .tsv / .txt 词库文件，全拼/双拼/九键通用",
+            subtitleEn = "Mount custom .scel, .dict.yaml, .tsv, or .txt dictionaries across Pinyin schemes",
+            subtitleTw = "匯入 搜狗 .scel / .dict.yaml / .tsv / .txt 詞庫檔案，全拼/雙拼/九鍵通用",
             breadcrumbZh = "键盘 › 词库 › 雾凇拼音词库",
             breadcrumbEn = "Keyboard › Dicts › Rime-Ice",
             breadcrumbTw = "鍵盤 › 詞庫 › 霧凇拼音詞庫",
             keywords = listOf(
-                "自定义词库", "导入词库", "挂载词库", "dict.yaml", "yaml", "tsv", "txt",
+                "自定义词库", "导入词库", "挂载词库", "搜狗", "细胞词库", "scel", "dict.yaml", "yaml", "tsv", "txt",
                 "drck", "zdyck", "custom dict", "import"
             ),
             target = SettingsSearchTarget(

@@ -688,7 +688,7 @@ class CandidatePaginationAndBigCharset41448Test {
 
         // Verify Android dictionary download screens wire 41448 & Onboarding wires Wanxiang LTS
         val root = resolveProjectRoot()
-        val studioSrc = File(root, "app/src/main/java/com/typefree/ime/ui/screens/KeyboardStudioScreen.kt").readText()
+        val studioSrc = File(root, "app/src/main/java/com/typefree/ime/ui/screens/KeyboardDictionaryPane.kt").readText()
         val onboardingSrc = File(root, "app/src/main/java/com/typefree/ime/ui/screens/OnboardingFlowScreen.kt").readText()
 
         assertTrue(studioSrc.contains("downloadBigCharset41448Dictionary"))

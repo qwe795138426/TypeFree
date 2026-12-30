@@ -36,6 +36,7 @@ sealed interface ImeUiAction {
     data object StopVoiceRecording : ImeUiAction
     data object HoldStartInPlaceVoice : ImeUiAction
     data object HoldReleaseInPlaceVoice : ImeUiAction
+    data object CancelHeldVoice : ImeUiAction
     data class MicPressDown(val mode: VoiceIntentMode) : ImeUiAction
     data object MicPressUp : ImeUiAction
     data object FinishHandsFree : ImeUiAction
@@ -107,9 +108,11 @@ sealed interface ImeUiAction {
     data class SelectEnglishSuggestion(val word: String) : ImeUiAction
     data class CommitText(val text: String) : ImeUiAction
     data class CommitCommonPhrase(val template: String) : ImeUiAction
-    data class CommitQwertyChar(val char: String) : ImeUiAction
+    data class CommitQwertyChar(val char: String, val preferNextKey: Boolean = false) : ImeUiAction
     data class CommaOrPeriodKey(val isComma: Boolean) : ImeUiAction
     data object ToggleFlypyLanguageMode : ImeUiAction
+    data class SelectCloudCandidate(val candidate: CloudCandidate) : ImeUiAction
+    data class TryFlypyNeighbor(val hint: FlypyHint) : ImeUiAction
     data class SelectFlypyCandidate(val index: Int) : ImeUiAction
     data class SelectT9Syllable(val syllable: String) : ImeUiAction
     data object TapT9Key1Punctuation : ImeUiAction

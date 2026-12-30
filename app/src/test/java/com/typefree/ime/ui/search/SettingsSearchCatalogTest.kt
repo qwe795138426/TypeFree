@@ -13,6 +13,18 @@ import org.junit.Test
 import java.io.File
 
 class SettingsSearchCatalogTest {
+    @Test fun symbolAndCloudSearchTargets() {
+        for ((query, anchor) in listOf(
+            "横滑选标点" to SettingAnchorId.KB_POPUP_PREVIEW,
+            "小鹤双拼云候选" to SettingAnchorId.KB_CLOUD_FLYPY,
+            "智能半角标点" to SettingAnchorId.KB_CONTEXT_PUNCT,
+            "全拼云候选" to SettingAnchorId.KB_CLOUD_FULL
+        )) {
+            val hit = SettingsSearchCatalog.search(query, activeScheme = InputScheme.RIME_DOUBLE_PINYIN_FLYPY).first().entry
+            assertEquals(query, anchor, hit.target.anchorId)
+            assertNull(hit.inlineToggle)
+        }
+    }
 
     @Test
     fun `catalog has unique anchors and ids within target size and complete trilingual copy`() {
@@ -196,6 +208,8 @@ class SettingsSearchCatalogTest {
         val usedExpandSectionNames = mapOf(
             SettingsExpandSectionIds.KB_FUZZY_MATRIX to "KB_FUZZY_MATRIX",
             SettingsExpandSectionIds.KB_ADVANCED_TUNING to "KB_ADVANCED_TUNING",
+            SettingsExpandSectionIds.KB_KEY_DETAILS to "KB_KEY_DETAILS",
+            SettingsExpandSectionIds.KB_ASSISTANCE to "KB_ASSISTANCE",
             SettingsExpandSectionIds.KB_GESTURE_26 to "KB_GESTURE_26",
             SettingsExpandSectionIds.KB_GESTURE_T9 to "KB_GESTURE_T9",
             SettingsExpandSectionIds.KB_GESTURE_QUICK_SYMBOLS to "KB_GESTURE_QUICK_SYMBOLS",

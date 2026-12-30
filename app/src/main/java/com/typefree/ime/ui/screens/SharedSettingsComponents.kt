@@ -2458,11 +2458,11 @@ fun SummaryCollapsibleCard(
                     }
                 }
 
-                Text(
-                    text = if (expanded) "▴" else "▸",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Icon(
+                    imageVector = if (expanded) TypeFreeIcons.ChevronUp else TypeFreeIcons.ChevronDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 

@@ -857,6 +857,10 @@ class SubDictToggleManager(
                 .substringAfterLast('\\')
                 .trim()
             val lower = baseName.lowercase()
+            if (lower.endsWith(".scel") && targetDictNamePrefix == "cn_dicts/user_") {
+                val stem = "scel_" + sanitizeStemStatic(baseName.dropLast(5)).take(59).ifEmpty { "words" }
+                return stem to ScelDictionary.convert(contentStream, targetDictNamePrefix + stem)
+            }
             val (rawStem, isDictYaml) = when {
                 lower.endsWith(".dict.yaml") -> baseName.dropLast(".dict.yaml".length) to true
                 lower.endsWith(".yaml") -> baseName.dropLast(".yaml".length) to true

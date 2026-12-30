@@ -9,7 +9,7 @@ plugins {
 android {
     namespace = "com.typefree.ime"
     compileSdk = 36
-    ndkVersion = "28.0.13004108"
+    ndkVersion = providers.gradleProperty("TYPEFREE_NDK_VERSION").get()
 
     val usePrivateDict = project.findProperty("usePrivateDict") == "true"
     val appVersionCode = (project.findProperty("TYPEFREE_VERSION_CODE") as? String)?.trim()?.toIntOrNull() ?: 38
@@ -119,6 +119,8 @@ android {
     }
 
     packaging {
+        // Compress native libraries in standalone APKs. Android extracts them at install time.
+        jniLibs.useLegacyPackaging = true
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -131,6 +133,7 @@ android {
     }
 
     val privateDictDir = rootProject.file("local_private")
+    val stagePrivateInMain = usePrivateDict && privateDictDir.exists()
     val stagedStandardAssetsDir = layout.buildDirectory.dir("generated/standardCleanAssets")
     val stagedXiaoheAssetsDir = layout.buildDirectory.dir("generated/xiaoheDictAssets")
     val stagedPrivateAssetsDir = layout.buildDirectory.dir("generated/privateDictAssets")
@@ -166,7 +169,7 @@ android {
         into(stagedXiaoheAssetsDir)
     }
 
-    if (usePrivateDict && privateDictDir.exists()) {
+    if (stagePrivateInMain) {
         val stagePrivateFlypyAssets = tasks.register<Sync>("stagePrivateFlypyAssets") {
             from("src/main/assets") {
                 include("rime/**", "preset_schemas/**")
@@ -187,14 +190,15 @@ android {
 
     sourceSets {
         getByName("main") {
-            if (usePrivateDict && privateDictDir.exists()) {
+            if (stagePrivateInMain) {
                 assets.setSrcDirs(listOf(stagedPrivateAssetsDir))
             } else {
                 assets.setSrcDirs(listOf(stagedStandardAssetsDir))
             }
         }
-        getByName("xiaohe") {
-            assets.srcDir(stagedXiaoheAssetsDir)
+        // A previous build may have left stale flavor overrides when only main is staged.
+        if (!stagePrivateInMain) {
+            getByName("xiaohe").assets.srcDir(stagedXiaoheAssetsDir)
         }
     }
 }

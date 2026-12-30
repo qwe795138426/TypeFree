@@ -106,6 +106,9 @@ object ApiConfigBackupHelper {
         "topBarShowHideKeyboard",
         "topBarShowAiTextLabels",
         "customKeyGesturesJson",
+        "classicChineseSwipeUp",
+        "everydayChineseSwipeUp",
+        "disableContextPunctuation",
         "customT9KeyGesturesJson",
         "clipboardHidePinnedInAll",
         "clipboardBottomSymbols",
@@ -1217,6 +1220,12 @@ object ApiConfigBackupHelper {
                     ?: existingSettings.inlineSnippetCandidatesEnabled,
                 customKeyGesturesJson = rootObj.optString("customKeyGesturesJson")
                     ?: existingSettings.customKeyGesturesJson,
+                classicChineseSwipeUp = rootObj.optBoolean("classicChineseSwipeUp")
+                    ?: existingSettings.classicChineseSwipeUp,
+                everydayChineseSwipeUp = rootObj.optBoolean("everydayChineseSwipeUp")
+                    ?: existingSettings.everydayChineseSwipeUp,
+                disableContextPunctuation = rootObj.optBoolean("disableContextPunctuation")
+                    ?: existingSettings.disableContextPunctuation,
                 customT9KeyGesturesJson = rootObj.optString("customT9KeyGesturesJson")
                     ?: existingSettings.customT9KeyGesturesJson,
                 clipboardHidePinnedInAll = rootObj.optBoolean("clipboardHidePinnedInAll")

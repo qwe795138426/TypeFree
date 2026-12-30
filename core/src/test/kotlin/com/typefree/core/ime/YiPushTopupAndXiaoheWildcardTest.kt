@@ -7,12 +7,15 @@ import com.typefree.core.ime.coordinator.RimeCoreSessionPort
 import com.typefree.core.ime.coordinator.RimeDecodeFrame
 import com.typefree.core.ime.coordinator.TypeFreeKeyCoordinator
 import com.typefree.core.ime.enhancer.DirectCommandEngine
+import com.typefree.core.ime.enhancer.ShadowDictManager
 import com.typefree.core.ime.profile.SchemaArchetype
 import com.typefree.core.ime.profile.SchemaInspector
+import com.typefree.core.ime.profile.SchemaProfile
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.io.path.createTempDirectory
 
 class YiPushTopupAndXiaoheWildcardTest {
 
@@ -120,6 +123,154 @@ class YiPushTopupAndXiaoheWildcardTest {
         }
 
         override fun getOption(option: String): Boolean = opts[option] ?: false
+    }
+
+    @Test
+    fun longerTempPhraseDefersUniqueFullCodeUntilNextKey() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaProfile.defaultXiaoheFlypy(),
+            rimePort = FakePushTopupRimePort(mapOf("abcd" to listOf("甲")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("abcdx" to listOf("临时短语")))
+        for (ch in "abcdx") {
+            assertTrue("premature commit on $ch", coordinator.onCharKey(ch) is CoordinatorKeyOutcome.Consumed)
+        }
+        assertEquals("abcdx", coordinator.currentRawCode)
+        val commit = coordinator.onSpace() as CoordinatorKeyOutcome.Commit
+        assertEquals("临时短语", (commit.action as CommitAction.PlainText).text)
+
+        coordinator.updateTempUserWordsByCode(emptyMap())
+        for (ch in "abc") coordinator.onCharKey(ch)
+        val unique = coordinator.onCharKey('d') as CoordinatorKeyOutcome.Commit
+        assertEquals("甲", (unique.action as CommitAction.PlainText).text)
+    }
+
+    @Test
+    fun longerTempPhraseDoesNotExposeAutoCommittedSuffixOnReplay() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaProfile.defaultXiaoheFlypy(),
+            rimePort = FakePushTopupRimePort(mapOf("abcd" to listOf("甲"), "x" to listOf("西")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("abcdx" to listOf("临时短语")))
+        assertTrue(typeFullCode(coordinator) is CoordinatorKeyOutcome.Consumed)
+        val last = coordinator.onCharKey('x') as CoordinatorKeyOutcome.Consumed
+        assertEquals("abcdx", last.ui.rawCode)
+        assertEquals(listOf("临时短语"), last.ui.candidates.map { it.commitText })
+        assertEquals(last.ui.candidates, coordinator.snapshotUi().candidates)
+        val commit = coordinator.onSpace() as CoordinatorKeyOutcome.Commit
+        assertEquals("临时短语", (commit.action as CommitAction.PlainText).text)
+    }
+
+    private fun typeFullCode(coordinator: TypeFreeKeyCoordinator): CoordinatorKeyOutcome {
+        for (ch in "abc") assertTrue(coordinator.onCharKey(ch) is CoordinatorKeyOutcome.Consumed)
+        return coordinator.onCharKey('d')
+    }
+
+    @Test
+    fun singleCharModeIgnoresLongerTempPhrasesButKeepsSingleCharacters() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaProfile.defaultXiaoheFlypy(),
+            rimePort = FakePushTopupRimePort(mapOf("abcd" to listOf("甲")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("abcdx" to listOf("临时短语")))
+        coordinator.setSingleCharModeEnabled(true)
+        val unique = typeFullCode(coordinator) as CoordinatorKeyOutcome.Commit
+        assertEquals("甲", (unique.action as CommitAction.PlainText).text)
+
+        coordinator.setSingleCharModeEnabled(false)
+        assertTrue(typeFullCode(coordinator) is CoordinatorKeyOutcome.Consumed)
+        coordinator.reset()
+        coordinator.setSingleCharModeEnabled(true)
+        coordinator.updateTempUserWordsByCode(mapOf("abcdx" to listOf("临时短语", "乙")))
+        assertTrue(typeFullCode(coordinator) is CoordinatorKeyOutcome.Consumed)
+    }
+
+    @Test
+    fun blockedLongerTempWordsStopDeferringFullCodeAfterRuleReload() {
+        val dir = createTempDirectory("temp-word-rules").toFile()
+        try {
+            val rules = ShadowDictManager(dir, "test")
+            val coordinator = TypeFreeKeyCoordinator(
+                profile = SchemaProfile.defaultXiaoheFlypy(),
+                rimePort = FakePushTopupRimePort(mapOf("abcd" to listOf("甲"))),
+                shadowDictManager = rules
+            )
+            coordinator.updateTempUserWordsByCode(mapOf("abcdx" to listOf("临时短语"), "abcdy" to listOf("乙")))
+            rules.blockWord("临时短语")
+            rules.blockWord("乙")
+            coordinator.reloadShadowRules()
+            val unique = typeFullCode(coordinator) as CoordinatorKeyOutcome.Commit
+            assertEquals("甲", (unique.action as CommitAction.PlainText).text)
+
+            rules.unblockWord("乙")
+            coordinator.reloadShadowRules()
+            assertTrue(typeFullCode(coordinator) is CoordinatorKeyOutcome.Consumed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun dkfCommitsDeferredNativeWordAndKeepsFComposing() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaInspector.inspect(yiSchemaYaml),
+            rimePort = FakePushTopupRimePort(mapOf("dk" to listOf("的"), "fl" to listOf("土")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("dkx" to listOf("临时短语")))
+        for (ch in "dk") assertTrue(coordinator.onCharKey(ch) is CoordinatorKeyOutcome.Consumed)
+        val result = coordinator.onCharKey('f')
+        assertEquals(CommitAction.PlainText("的", fromRimeNative = true), (result as? CoordinatorKeyOutcome.Commit)?.action)
+        assertEquals("f", (result as CoordinatorKeyOutcome.Commit).ui.rawCode)
+        assertEquals("f", coordinator.currentRawCode)
+        val next = coordinator.onCharKey('l') as CoordinatorKeyOutcome.Commit
+        assertEquals(CommitAction.PlainText("土", fromRimeNative = true), next.action)
+    }
+
+    @Test
+    fun dkfCommitsDeferredNativeWordBeforeUniqueTerminalF() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaInspector.inspect(yiSchemaYaml),
+            rimePort = FakePushTopupRimePort(mapOf("dk" to listOf("的"), "f" to listOf("一")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("dkx" to listOf("临时短语")))
+        for (ch in "dk") assertTrue(coordinator.onCharKey(ch) is CoordinatorKeyOutcome.Consumed)
+        val result = coordinator.onCharKey('f') as CoordinatorKeyOutcome.Commit
+        val steps = (result.action as? CommitAction.Composite)?.steps ?: listOf(result.action)
+        assertEquals("的一", steps.joinToString("") { (it as CommitAction.PlainText).text })
+        assertEquals("", result.ui.rawCode)
+        assertEquals("", coordinator.currentRawCode)
+        assertTrue(result.ui.candidates.isEmpty())
+    }
+
+    @Test
+    fun backspaceReplayRestoresNativeTerminalAsCandidateWithoutCommitting() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaInspector.inspect(yiSchemaYaml),
+            rimePort = FakePushTopupRimePort(mapOf("dk" to listOf("的")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("dkx" to listOf("临时短语")))
+        for (ch in "dkx") assertTrue(coordinator.onCharKey(ch) is CoordinatorKeyOutcome.Consumed)
+        val back = coordinator.onBackspace() as CoordinatorKeyOutcome.Consumed
+        assertEquals("dk", back.ui.rawCode)
+        assertEquals(listOf("的"), back.ui.candidates.map { it.commitText })
+        assertEquals(back.ui.candidates, coordinator.snapshotUi().candidates)
+        coordinator.onBackspace()
+        assertEquals("d", coordinator.currentRawCode)
+    }
+
+    @Test
+    fun backspaceReplayDoesNotExposeCandidatesForOnlyTheSuffix() {
+        val coordinator = TypeFreeKeyCoordinator(
+            profile = SchemaInspector.inspect(yiSchemaYaml),
+            rimePort = FakePushTopupRimePort(mapOf("dk" to listOf("的"), "x" to listOf("西", "下")))
+        )
+        coordinator.updateTempUserWordsByCode(mapOf("dkxy" to listOf("临时短语")))
+        for (ch in "dkxy") assertTrue(coordinator.onCharKey(ch) is CoordinatorKeyOutcome.Consumed)
+        val back = coordinator.onBackspace() as CoordinatorKeyOutcome.Consumed
+        assertEquals("dkx", back.ui.rawCode)
+        assertTrue(back.ui.candidates.isEmpty())
+        coordinator.onBackspace()
+        assertEquals("dk", coordinator.currentRawCode)
     }
 
     @Test

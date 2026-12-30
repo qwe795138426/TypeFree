@@ -136,8 +136,17 @@ jbyteArray stdStringToJByteArray(JNIEnv* env, const std::string& utf8) {
   if (!arr) return nullptr;
   if (len > 0) {
     env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte*>(utf8.data()));
+    if (env->ExceptionCheck()) return nullptr;
   }
   return arr;
+}
+
+bool setUtf8Element(JNIEnv* env, jobjectArray array, jsize index, const std::string& text) {
+  jbyteArray bytes = stdStringToJByteArray(env, text);
+  if (!bytes) return false;
+  env->SetObjectArrayElement(array, index, bytes);
+  env->DeleteLocalRef(bytes);
+  return !env->ExceptionCheck();
 }
 
 std::string jstringToStdString(JNIEnv* env, jstring jstr) {
@@ -948,6 +957,7 @@ Java_com_typefree_rime_RimeBridge_nativeGetCandidates(
     jint maxCount) {
   std::lock_guard<std::mutex> lock(g_mutex);
   jclass strCls = env->FindClass("java/lang/String");
+  if (!strCls) return nullptr;
   RimeApi* api = rime_get_api();
   RimeSessionId sid = ensureSessionLocked(api);
   if (!sid || maxCount <= 0) {
@@ -956,10 +966,13 @@ Java_com_typefree_rime_RimeBridge_nativeGetCandidates(
 
   auto items = collectCandidateItemsLocked(api, sid, static_cast<int>(maxCount));
   jobjectArray arr = env->NewObjectArray(static_cast<jsize>(items.size()), strCls, nullptr);
+  if (!arr) return nullptr;
   for (size_t i = 0; i < items.size(); ++i) {
     jstring js = stdStringToJstring(env, items[i]);
+    if (!js) return nullptr;
     env->SetObjectArrayElement(arr, static_cast<jsize>(i), js);
     env->DeleteLocalRef(js);
+    if (env->ExceptionCheck()) return nullptr;
   }
   return arr;
 }
@@ -971,6 +984,7 @@ Java_com_typefree_rime_RimeBridge_nativeGetCandidatesUtf8(
     jint maxCount) {
   std::lock_guard<std::mutex> lock(g_mutex);
   jclass byteArrCls = env->FindClass("[B");
+  if (!byteArrCls) return nullptr;
   RimeApi* api = rime_get_api();
   RimeSessionId sid = ensureSessionLocked(api);
   if (!sid || maxCount <= 0) {
@@ -979,10 +993,9 @@ Java_com_typefree_rime_RimeBridge_nativeGetCandidatesUtf8(
 
   auto items = collectCandidateItemsLocked(api, sid, static_cast<int>(maxCount));
   jobjectArray arr = env->NewObjectArray(static_cast<jsize>(items.size()), byteArrCls, nullptr);
+  if (!arr) return nullptr;
   for (size_t i = 0; i < items.size(); ++i) {
-    jbyteArray jb = stdStringToJByteArray(env, items[i]);
-    env->SetObjectArrayElement(arr, static_cast<jsize>(i), jb);
-    env->DeleteLocalRef(jb);
+    if (!setUtf8Element(env, arr, static_cast<jsize>(i), items[i])) return nullptr;
   }
   return arr;
 }
@@ -1000,12 +1013,14 @@ Java_com_typefree_rime_RimeBridge_nativeProbeCandidatesForCodeUtf8(
     jint maxCount) {
   std::lock_guard<std::mutex> lock(g_mutex);
   jclass byteArrCls = env->FindClass("[B");
+  if (!byteArrCls) return nullptr;
   RimeApi* api = rime_get_api();
   if (!api || !g_initialized || maxCount <= 0) {
     return env->NewObjectArray(0, byteArrCls, nullptr);
   }
 
   std::string code = jbyteArrayToStdString(env, codeUtf8);
+  if (env->ExceptionCheck()) return nullptr;
   if (code.empty()) {
     return env->NewObjectArray(0, byteArrCls, nullptr);
   }
@@ -1017,10 +1032,9 @@ Java_com_typefree_rime_RimeBridge_nativeProbeCandidatesForCodeUtf8(
 
   auto texts = probeSingleCodeOnSessionLocked(api, probeSid, code, static_cast<int>(maxCount));
   jobjectArray arr = env->NewObjectArray(static_cast<jsize>(texts.size()), byteArrCls, nullptr);
+  if (!arr) return nullptr;
   for (size_t i = 0; i < texts.size(); ++i) {
-    jbyteArray jb = stdStringToJByteArray(env, texts[i]);
-    env->SetObjectArrayElement(arr, static_cast<jsize>(i), jb);
-    env->DeleteLocalRef(jb);
+    if (!setUtf8Element(env, arr, static_cast<jsize>(i), texts[i])) return nullptr;
   }
   return arr;
 }
@@ -1039,6 +1053,7 @@ Java_com_typefree_rime_RimeBridge_nativeProbeBatchCodesUtf8(
     jint maxCount) {
   std::lock_guard<std::mutex> lock(g_mutex);
   jclass byteArrCls = env->FindClass("[B");
+  if (!byteArrCls) return nullptr;
   RimeApi* api = rime_get_api();
   if (!api || !g_initialized || !codesUtf8 || maxCount <= 0) {
     return env->NewObjectArray(0, byteArrCls, nullptr);
@@ -1062,12 +1077,15 @@ Java_com_typefree_rime_RimeBridge_nativeProbeBatchCodesUtf8(
 
   jobjectArray resultArr = env->NewObjectArray(total, byteArrCls, nullptr);
   const int limit = static_cast<int>(maxCount);
-  for (jsize i = 0; i < total; ++i) {
+  // Keep a single session cleanup path, including pending Java exceptions.
+  for (jsize i = 0; resultArr && i < total; ++i) {
     auto* codeElem = static_cast<jbyteArray>(env->GetObjectArrayElement(codesUtf8, i));
+    if (env->ExceptionCheck()) break;
     std::string code = jbyteArrayToStdString(env, codeElem);
     if (codeElem) {
       env->DeleteLocalRef(codeElem);
     }
+    if (env->ExceptionCheck()) break;
 
     auto texts = probeSingleCodeOnSessionLocked(api, probeSid, code, limit);
     std::string joined;
@@ -1075,15 +1093,14 @@ Java_com_typefree_rime_RimeBridge_nativeProbeBatchCodesUtf8(
       if (k > 0) joined.push_back('\x1f');
       joined.append(texts[k]);
     }
-    jbyteArray jb = stdStringToJByteArray(env, joined);
-    env->SetObjectArrayElement(resultArr, i, jb);
-    if (jb) {
-      env->DeleteLocalRef(jb);
+    if (!setUtf8Element(env, resultArr, i, joined)) {
+      resultArr = nullptr;
+      break;
     }
   }
 
   api->destroy_session(probeSid);
-  return resultArr;
+  return env->ExceptionCheck() ? nullptr : resultArr;
 }
 
 extern "C" JNIEXPORT jstring JNICALL

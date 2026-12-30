@@ -194,8 +194,12 @@ class TypingController(
     var onSubmitAiInlineInput: (() -> Unit)? = null
     private var lastCommittedForRepeat: String = ""
     private var lastCommitDuringDispatch: String = ""
-    private var lastOptimisticBeforeCursor: String = ""
-    private var lastOptimisticAtMs: Long = 0L
+    private val pendingEnglish = PendingEnglishContext()
+
+    internal fun clearEnglishContext() {
+        pendingEnglish.clear()
+        englishSmartTyper.resetSession()
+    }
     private var t9CycleActiveIndex: Int = -1
     private var t9CycleLastCommittedSymbol: String = ""
     private var t9CycleLastTapAtMs: Long = 0L
@@ -297,6 +301,7 @@ class TypingController(
     }
 
     fun setIncognitoMode(incognito: Boolean) {
+        if (incognito != isIncognitoMode) clearEnglishContext()
         isIncognitoMode = incognito
         flypyInputEngine.setIncognitoMode(incognito)
         rimeInputEngine?.setIncognitoMode(incognito)
@@ -315,7 +320,7 @@ class TypingController(
         flypyInputEngine.clear()
         rimeInputEngine?.clear()
         codetableEnhancedEngine?.clear()
-        englishSmartTyper.resetSession()
+        clearEnglishContext()
         predictionCoordinator.onPanelSwitched()
         syncEngineStateToUi()
         refreshEnglishAutoCapState()
@@ -646,6 +651,8 @@ class TypingController(
         host.stateFlow.update { prev ->
             prev.copy(
                 flypyComposingCode = code,
+                preferNextFlypyKey = prev.preferNextFlypyKey && prev.flypyComposingCode == code &&
+                    code.isNotEmpty() && cands.isEmpty() && !engineState.hasMore && scheme == prev.activeInputScheme,
                 preeditDisplay = preedit,
                 isInlinePreeditActiveInHost = isInlineActive,
                 t9Syllables = engineState.t9Syllables,
@@ -761,7 +768,7 @@ class TypingController(
             KeyGestureActionType.SPACE_DEFAULT_HOLD -> Unit
             KeyGestureActionType.COMMIT_TEXT -> {
                 if (binding.text.isNotEmpty()) {
-                    commitSecondarySymbol(binding.text, fromKeyGesture = true)
+                    commitSecondarySymbol(contextPunctuation(binding.text), fromKeyGesture = true)
                 }
             }
             KeyGestureActionType.COMMIT_PAIRED -> {
@@ -838,7 +845,7 @@ class TypingController(
         }
     }
 
-    fun refreshPassiveMathSuggestion() {
+    fun refreshPassiveMathSuggestion(overrideBeforeCursor: String? = null) {
         val curr = host.stateFlow.value
         if (isComposing ||
             curr.tabMode != KeyboardTabMode.QWERTY ||
@@ -856,7 +863,7 @@ class TypingController(
             }
             return
         }
-        val before = host.readSurroundingBeforeCursor(64)
+        val before = overrideBeforeCursor ?: host.readSurroundingBeforeCursor(64)
         val helperRes = PassiveCalculatorHelper.evaluateTrailing(before)
         val coreRes = if (helperRes != null) {
             SafeMathEvaluator.detectTrailingExpression(before)
@@ -981,10 +988,28 @@ class TypingController(
         refreshEnglishAutoCapState()
     }
 
+    // One bounded editor read per refresh, never shared across keystrokes or editor sessions.
+    private fun refreshAfterEdit() {
+        val ui = host.stateFlow.value
+        val settings = safeSettings()
+        val english = !ui.isFlypyChineseMode && (settings.englishModeWordSuggestionEnabled ||
+            (settings.englishAutoCap && EnglishSmartTyper.shouldEnableEnglishProseAssist(ui.currentInputType, ui.currentImeOptions, false)))
+        val math = !isComposing && settings.passiveCalculatorEnabled
+        val before = if (ui.tabMode == KeyboardTabMode.QWERTY && (english || math) &&
+            !ImeLogic.isPasswordEditorInputType(ui.currentInputType)
+        ) host.readSurroundingBeforeCursor(if (math) 64 else 32) else ""
+        val suffix = before.takeLast(32)
+        refreshEnglishWordSuggestions(suffix)
+        refreshPassiveMathSuggestion(before)
+        refreshEnglishAutoCapState(suffix)
+    }
+
     fun refreshEnglishAutoCapState(overrideBeforeCursor: String? = null) {
         val curr = host.stateFlow.value
         val settings = safeSettings()
-        val shouldCap = if (curr.tabMode != KeyboardTabMode.QWERTY || curr.isFlypyChineseMode) {
+        val shouldCap = if (curr.tabMode != KeyboardTabMode.QWERTY || curr.isFlypyChineseMode ||
+            !settings.englishAutoCap || !EnglishSmartTyper.shouldEnableEnglishProseAssist(curr.currentInputType, curr.currentImeOptions, false)
+        ) {
             false
         } else {
             val before = overrideBeforeCursor ?: host.readSurroundingBeforeCursor(32)
@@ -1003,23 +1028,15 @@ class TypingController(
 
     private fun tryCommitEnglishAutoCorrectDelimiter(delimiter: String): Boolean {
         val curr = host.stateFlow.value
-        if (curr.tabMode != KeyboardTabMode.QWERTY || curr.isFlypyChineseMode) {
-            englishSmartTyper.resetSession()
+        val settings = safeSettings()
+        if (curr.tabMode != KeyboardTabMode.QWERTY || curr.isFlypyChineseMode || !settings.englishAutoCorrect ||
+            !EnglishSmartTyper.shouldEnableEnglishProseAssist(curr.currentInputType, curr.currentImeOptions, false)
+        ) {
+            clearEnglishContext()
             return false
         }
-        val settings = safeSettings()
-        val rawBefore = host.readSurroundingBeforeCursor(48)
-        val before = if (
-            lastOptimisticBeforeCursor.isNotEmpty() &&
-            (System.currentTimeMillis() - lastOptimisticAtMs) <= 600L &&
-            lastOptimisticBeforeCursor.length > rawBefore.length &&
-            lastOptimisticBeforeCursor.startsWith(rawBefore)
-        ) {
-            lastOptimisticBeforeCursor
-        } else {
-            rawBefore
-        }
-        lastOptimisticBeforeCursor = ""
+        val before = pendingEnglish.resolve(host.readSurroundingBeforeCursor(48), curr.inputSessionToken, curr.isAiInlineInputActive)
+        pendingEnglish.clear()
         val commit = englishSmartTyper.onCommitDelimiter(
             textBeforeCursor = before,
             delimiter = delimiter,
@@ -1104,17 +1121,7 @@ class TypingController(
         ) {
             return
         }
-        val rawBefore = host.readSurroundingBeforeCursor(48)
-        val before = if (
-            lastOptimisticBeforeCursor.isNotEmpty() &&
-            (System.currentTimeMillis() - lastOptimisticAtMs) <= 600L &&
-            lastOptimisticBeforeCursor.length > rawBefore.length &&
-            lastOptimisticBeforeCursor.startsWith(rawBefore)
-        ) {
-            lastOptimisticBeforeCursor
-        } else {
-            rawBefore
-        }
+        val before = pendingEnglish.resolve(host.readSurroundingBeforeCursor(48), curr.inputSessionToken, curr.isAiInlineInputActive)
         var end = before.length
         while (end > 0 && (before[end - 1] in 'a'..'z' || before[end - 1] in 'A'..'Z')) {
             end--
@@ -1299,11 +1306,11 @@ class TypingController(
         val settings = safeSettings()
         val lang = AppStrings.resolveLang(settings.appLanguage)
         val scheme = settings.inputScheme
-        englishSmartTyper.resetSession()
+        clearEnglishContext()
         host.stateFlow.update {
             it.copy(
                 isFlypyChineseMode = nextChinese,
-                flypyComposingCode = "",
+                flypyComposingCode = "", preferNextFlypyKey = false,
                 preeditDisplay = "",
                 isInlinePreeditActiveInHost = false,
                 t9Syllables = emptyList(),
@@ -1329,7 +1336,7 @@ class TypingController(
         host.showQuickActionToast(toastText)
     }
 
-    fun commitQwertyChar(ch: String) {
+    fun commitQwertyChar(ch: String, preferNextKey: Boolean = false) {
         if (ch.isEmpty()) return
         dismissT9QuickPunctuation()
         predictionCoordinator.onUserKeyPressed()
@@ -1353,6 +1360,12 @@ class TypingController(
                     ?: lastCommitDuringDispatch
                 detectAndRecordSnippetHitIfMatched(prevCode, committed)
                 handleEngineResult(result)
+                if (preferNextKey && eng is RimeInputEngine && curr.activeInputScheme == InputScheme.RIME_DOUBLE_PINYIN_FLYPY) {
+                    val after = host.stateFlow.value
+                    if (after.inputSessionToken == curr.inputSessionToken && after.flypyCandidates.isEmpty() &&
+                        after.flypyComposingCode == prevCode + ch && FlypyHints.forEditor(after, safeSettings()).size == 2
+                    ) host.stateFlow.compareAndSet(after, after.copy(preferNextFlypyKey = true))
+                }
                 return
             } else {
                 val flushed = activeEngine.flush()
@@ -1380,19 +1393,39 @@ class TypingController(
             predictionCoordinator.dismissPredictions(resetChain = true)
         }
         englishSmartTyper.onRegularInputCommitted()
-        val beforeCommit = host.readSurroundingBeforeCursor(32)
+        val settings = safeSettings()
+        val eligible = curr.tabMode == KeyboardTabMode.QWERTY && !curr.isFlypyChineseMode &&
+            !ImeLogic.isPasswordEditorInputType(curr.currentInputType)
+        val prose = eligible && EnglishSmartTyper.shouldEnableEnglishProseAssist(curr.currentInputType, curr.currentImeOptions, false)
+        val privateMode = isIncognitoMode || curr.isIncognitoMode
+        val rememberTail = !privateMode && eligible && ((prose && settings.englishAutoCorrect) ||
+            (personalEnglishAutoLearnEnabled && userEnglishLexiconStore != null))
+        val needTail = eligible && (settings.englishModeWordSuggestionEnabled || (prose && settings.englishAutoCap) || rememberTail)
+        val math = settings.passiveCalculatorEnabled && !isComposing && curr.tabMode == KeyboardTabMode.QWERTY &&
+            !ImeLogic.isPasswordEditorInputType(curr.currentInputType)
+        val beforeCommit = if (needTail) host.readSurroundingBeforeCursor(32) else ""
         host.commitDirectText(text = ch, recordUndo = true, markManualEdit = true)
-        val liveBefore = host.readSurroundingBeforeCursor(32)
-        val optimisticBefore = if (liveBefore.endsWith(ch) && liveBefore.length >= beforeCommit.length + ch.length) {
-            liveBefore
-        } else {
-            (beforeCommit + ch).takeLast(32)
+        val live = if (needTail || math) host.readSurroundingBeforeCursor(if (math) 64 else 32) else ""
+        val optimisticBefore = when {
+            !needTail -> ""
+            live.endsWith(ch) && live.length >= beforeCommit.length + ch.length -> live.takeLast(32)
+            else -> (beforeCommit + ch).takeLast(32)
         }
-        lastOptimisticBeforeCursor = optimisticBefore
-        lastOptimisticAtMs = System.currentTimeMillis()
-        refreshEnglishWordSuggestions(overrideBeforeCursor = optimisticBefore)
-        refreshPassiveMathSuggestion()
-        refreshEnglishAutoCapState(overrideBeforeCursor = optimisticBefore)
+        if (rememberTail) pendingEnglish.record(optimisticBefore, curr.inputSessionToken, curr.isAiInlineInputActive)
+        else pendingEnglish.clear()
+        refreshEnglishWordSuggestions(optimisticBefore)
+        refreshPassiveMathSuggestion(live)
+        refreshEnglishAutoCapState(optimisticBefore)
+    }
+
+    private fun contextPunctuation(symbol: String): String {
+        val state = host.stateFlow.value
+        if (!state.isFlypyChineseMode || state.isIncognitoMode || state.isAiInlineInputActive ||
+            isComposing || ImeLogic.isPasswordEditorInputType(state.currentInputType) ||
+            safeSettings().disableContextPunctuation) return symbol
+        return ContextPunctuation.resolve(symbol, ImeLogic.isAsciiPreferredEditor(state.currentInputType, state.currentImeOptions)) {
+            host.readSurroundingBeforeCursor(64)
+        }
     }
 
     fun handleCommaOrPeriodKey(isComma: Boolean) {
@@ -1412,8 +1445,9 @@ class TypingController(
             val isQuickSelectingCandidate = isComposing && quickSelect && (
                 (isComma && cands.size >= 2) || (!isComma && cands.size >= 3)
                 )
-            if (resolvedCn != defaultCn && !isQuickSelectingCandidate) {
-                commitSecondarySymbol(resolvedCn)
+            val punct = if (resolvedCn == defaultCn) contextPunctuation(defaultCn) else resolvedCn
+            if (punct != defaultCn && !isQuickSelectingCandidate) {
+                commitSecondarySymbol(punct)
                 return
             }
             host.performKeyFeedback(strong = false)
@@ -1459,6 +1493,17 @@ class TypingController(
         )
         refreshEnglishWordSuggestions()
         refreshEnglishAutoCapState()
+    }
+
+    fun tryFlypyNeighbor(hint: FlypyHint) {
+        // Revalidate the visible suggestion after a rapid keypress, scheme or editor change.
+        if (hint !in FlypyHints.forEditor(host.stateFlow.value, safeSettings())) return
+        val engine = activeEngine as? RimeInputEngine ?: return
+        if (engine.retryNeighbor(hint)) {
+            predictionCoordinator.onUserKeyPressed()
+            host.performKeyFeedback(strong = false)
+            syncEngineStateToUi()
+        }
     }
 
     fun selectFlypyCandidate(index: Int) {
@@ -1775,6 +1820,7 @@ class TypingController(
     fun deleteBackward(repeatTick: Int = 0) {
         dismissT9QuickPunctuation()
         predictionCoordinator.onBackspacePressed()
+        pendingEnglish.clear()
         val curr = host.stateFlow.value
         if (curr.tabMode == KeyboardTabMode.QWERTY && curr.isFlypyChineseMode) {
             val composingStep = if (repeatTick > 0) {
@@ -1805,9 +1851,7 @@ class TypingController(
                         )
                         st.copy(aiInlineInputBuffer = nextBuf, aiInlineInputCursor = nextCur)
                     }
-                    refreshEnglishWordSuggestions()
-                    refreshPassiveMathSuggestion()
-                    refreshEnglishAutoCapState()
+                    refreshAfterEdit()
                     return
                 }
             } else {
@@ -1817,9 +1861,7 @@ class TypingController(
                 val (nextBuf, nextCur) = AiInlineInputEditor.deleteBeforeCursor(st.aiInlineInputBuffer, st.aiInlineInputCursor)
                 st.copy(aiInlineInputBuffer = nextBuf, aiInlineInputCursor = nextCur)
             }
-            refreshEnglishWordSuggestions()
-            refreshPassiveMathSuggestion()
-            refreshEnglishAutoCapState()
+            refreshAfterEdit()
             return
         }
         val ic = host.currentInputConnection() ?: return
@@ -1869,9 +1911,7 @@ class TypingController(
             host.recordManualEditTouch()
         } catch (_: Exception) {
         }
-        refreshEnglishWordSuggestions()
-        refreshPassiveMathSuggestion()
-        refreshEnglishAutoCapState()
+        refreshAfterEdit()
     }
 
     fun performEnterOrNewline(onRunEqualEqualAskAi: (String, String) -> Unit) {
@@ -1928,7 +1968,7 @@ class TypingController(
 
         observeTrailingEnglishBeforeDelimiterIfEligible()
         predictionCoordinator.dismissPredictions(resetChain = true)
-        englishSmartTyper.resetSession()
+        clearEnglishContext()
 
         if (host.stateFlow.value.isAiInlineInputActive) {
             host.performKeyFeedback(strong = false)
@@ -2045,9 +2085,7 @@ class TypingController(
             markManualEdit = true,
             playFeedback = true
         )
-        refreshEnglishWordSuggestions()
-        refreshPassiveMathSuggestion()
-        refreshEnglishAutoCapState()
+        refreshAfterEdit()
     }
 
     fun commitPairedSymbol(open: String, close: String) {
@@ -2104,26 +2142,32 @@ class TypingController(
         if (isComposing) {
             flushFlypyComposing()
         }
-        host.performTieredHaptic(HapticTier.CURSOR_TICK)
         if (host.stateFlow.value.isAiInlineInputActive) {
+            val old = host.stateFlow.value.aiInlineInputCursor
             host.stateFlow.update { st ->
-                st.copy(aiInlineInputCursor = AiInlineInputEditor.moveCursor(st.aiInlineInputBuffer, st.aiInlineInputCursor, delta))
+                st.copy(aiInlineInputCursor = ImeLogic.cursorBoundary(st.aiInlineInputBuffer, st.aiInlineInputCursor, delta))
             }
+            if (host.stateFlow.value.aiInlineInputCursor != old) host.performTieredHaptic(HapticTier.CURSOR_TICK)
             return
         }
         val ic = host.currentInputConnection() ?: return
-        val extracted = runCatching {
-            ic.getExtractedText(ExtractedTextRequest(), 0)
+        val state = host.stateFlow.value
+        val extracted = if (state.isIncognitoMode || ImeLogic.isPasswordEditorInputType(state.currentInputType)) null else runCatching {
+            ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = 512 }, 0)
         }.getOrNull()
-        val fullText = extracted?.text
-        if (extracted != null && fullText != null) {
-            val baseCursor = extracted.selectionEnd.coerceIn(0, fullText.length)
-            val target = (baseCursor + delta).coerceIn(0, fullText.length)
-            if (target != baseCursor || extracted.selectionStart != extracted.selectionEnd) {
-                runCatching { ic.setSelection(target, target) }
+        val text = extracted?.text
+        if (extracted != null && text != null && extracted.selectionEnd in 0..text.length) {
+            val base = extracted.selectionEnd
+            val target = ImeLogic.cursorBoundary(text, base, delta)
+            if (target == base && extracted.selectionStart == base && extracted.startOffset == 0 && text.length < 512) return
+            val absolute = extracted.startOffset + target
+            if ((target != base || extracted.selectionStart != base) &&
+                runCatching { ic.setSelection(absolute, absolute) }.getOrDefault(false)) {
+                host.performTieredHaptic(HapticTier.CURSOR_TICK)
+                return
             }
-            return
         }
+        host.performTieredHaptic(HapticTier.CURSOR_TICK)
         val keyCode = if (delta < 0) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT
         val steps = abs(delta).coerceIn(1, 32)
         repeat(steps) {

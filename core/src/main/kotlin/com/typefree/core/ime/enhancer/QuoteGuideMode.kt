@@ -30,6 +30,7 @@ class QuoteGuideMode(
     private val englishWordTrie: EnglishWordTrie = DEFAULT_TRIE,
     var userEnglishLexiconStore: UserEnglishLexiconStore? = null
 ) {
+    internal var incognitoProvider: () -> Boolean = { false }
     var isActive: Boolean = false
         private set
 
@@ -209,7 +210,7 @@ class QuoteGuideMode(
         for (existing in seen) {
             seenLower.add(existing.lowercase(Locale.ROOT))
         }
-        val personalMatches = if (isPureAsciiAlpha && buffer.length >= 2) {
+        val personalMatches = if (isPureAsciiAlpha && buffer.length >= 2 && !incognitoProvider()) {
             userEnglishLexiconStore?.suggestWords(buffer, limit = 6, minPrefixLen = 2).orEmpty()
         } else {
             emptyList()

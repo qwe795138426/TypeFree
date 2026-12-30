@@ -1732,6 +1732,7 @@ class RimeDataManager(
         if (File(cnDicts, "ext.dict.yaml").isFile) tables.add("cn_dicts/ext")
         if (File(cnDicts, "tencent.dict.yaml").isFile) tables.add("cn_dicts/tencent")
         if (File(cnDicts, "others.dict.yaml").isFile) tables.add("cn_dicts/others")
+        for (pack in SogouPack.entries) if (hasSogouPack(pack)) tables.add(pack.table)
         cnDicts.listFiles().orEmpty()
             .filter {
                 it.isFile &&
@@ -3217,12 +3218,65 @@ class RimeDataManager(
             )
             val cnDicts = File(sharedDir, "cn_dicts").apply { mkdirs() }
             val outFile = File(cnDicts, "user_$stem.dict.yaml")
-            outFile.writeText(normalizedContent, Charsets.UTF_8)
+            if (sourceFileName.endsWith(".scel", ignoreCase = true) && outFile.exists()) {
+                throw IllegalArgumentException("该搜狗词库已存在，请先移除旧版或更换文件名")
+            }
+            stem to changePinyinFile(outFile, normalizedContent, currentScheme, doublePinyinLayout)
+        }
+    }
+
+    internal fun hasSogouPack(pack: SogouPack) = File(sharedDir, "${pack.table}.dict.yaml").isFile
+
+    internal suspend fun changeSogouPack(
+        pack: SogouPack, content: String?, scheme: InputScheme, layout: DoublePinyinLayout
+    ): RimeDeploymentState.Ready = withContext(Dispatchers.IO) {
+        synchronized(deployLock) {
+            check(scheme == InputScheme.RIME_PINYIN || scheme == InputScheme.RIME_T9_PINYIN ||
+                scheme == InputScheme.RIME_DOUBLE_PINYIN_FLYPY) { "请先切换到拼音方案" }
+            val file = File(sharedDir, "${pack.table}.dict.yaml")
+            check(file.isFile == (content == null)) { "词库状态已改变，请刷新" }
+            require(content == null || content.startsWith("---\nname: ${pack.table}\n"))
+            changePinyinFile(file, content, scheme, layout)
+        }
+    }
+
+    /** Caller holds deployLock. Only the selected table is changed, never the learning database. */
+    private fun changePinyinFile(
+        target: File, content: String?, scheme: InputScheme, layout: DoublePinyinLayout
+    ): RimeDeploymentState.Ready {
+        val folder = checkNotNull(target.parentFile).apply { mkdirs() }
+        fun rebuild(): RimeDeploymentState {
             syncRimeIceDictYaml()
             invalidateCompiledTableFiles()
-            val deployed = deployDefaultSync(currentScheme, doublePinyinLayout)
-            _metadataVersion.value++
-            stem to deployed
+            return deployDefaultSync(scheme, layout).also { _metadataVersion.value++ }
+        }
+        val staged = File.createTempFile("dict-", ".tmp", folder)
+        var backup: File? = null
+        var preserveBackup = false
+        try {
+            if (content != null) staged.writeText(content, Charsets.UTF_8)
+            if (target.isFile) {
+                val old = File.createTempFile("dict-", ".bak", folder)
+                backup = old
+                target.copyTo(old, overwrite = true)
+            }
+            check(if (content == null) target.delete() else staged.renameTo(target)) { "无法更新词库文件" }
+            preserveBackup = true
+            try {
+                val result = rebuild()
+                check(result is RimeDeploymentState.Ready) {
+                    (result as? RimeDeploymentState.Error)?.message ?: "词库未完成部署"
+                }
+                preserveBackup = false
+                return result
+            } catch (failure: Exception) {
+                check(backup?.renameTo(target) ?: target.delete()) { "词库回滚失败，请检查存储空间" }
+                check(rebuild() is RimeDeploymentState.Ready) { "已还原词库文件，但重新部署失败" }
+                throw failure
+            }
+        } finally {
+            staged.delete()
+            if (!preserveBackup) backup?.delete()
         }
     }
 

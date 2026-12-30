@@ -459,16 +459,8 @@ fun GeneralSettingsScreen(
                             }
                         },
                         enabled = !isCheckingUpdate,
-                        shape = RoundedCornerShape(50),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(
-                            1.dp,
-                            if (availableUpdate?.hasUpdate == true) {
-                                TypeFreeEmerald.copy(alpha = 0.60f)
-                            } else {
-                                MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                            }
-                        )
+                        shape = MaterialTheme.shapes.small,
+                        color = androidx.compose.ui.graphics.Color.Transparent
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),

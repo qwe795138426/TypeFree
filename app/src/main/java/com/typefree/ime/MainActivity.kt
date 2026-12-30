@@ -42,6 +42,7 @@ import com.typefree.ime.i18n.tr
 import com.typefree.ime.network.AiPipelineEngine
 import com.typefree.ime.ui.AppDestinations
 import com.typefree.ime.ui.components.TypeFreeIcons
+import com.typefree.ime.ui.components.tabContentMotion
 import com.typefree.ime.ui.screens.GeneralSettingsScreen
 import com.typefree.ime.ui.screens.HomeSetupScreen
 import com.typefree.ime.ui.screens.KeyboardStudioScreen
@@ -354,7 +355,7 @@ private fun TypeFreeMainScaffold(
                             icon = {
                                 Icon(
                                     imageVector = item.icon,
-                                    contentDescription = item.label,
+                                    contentDescription = null,
                                     modifier = Modifier.size(22.dp)
                                 )
                             },
@@ -366,9 +367,9 @@ private fun TypeFreeMainScaffold(
                                 )
                             },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -382,6 +383,7 @@ private fun TypeFreeMainScaffold(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .tabContentMotion(selectedTab)
         ) {
             when (selectedTab) {
                 AppDestinations.TAB_HOME -> HomeSetupScreen(

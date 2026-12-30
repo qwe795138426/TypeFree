@@ -48,7 +48,7 @@ class KeyboardMetricsAndAutofillCoreTest {
             assertEquals(expectedStretch4Row[idx].dp, m.frameHeight)
             assertEquals(34.dp, m.topBarHeight)
             assertEquals(29.dp, m.candidateChipHeight)
-            assertEquals(15.5f, m.candidateFontSizeSp, 0.001f)
+            assertEquals(18f, m.candidateFontSizeSp, 0.001f)
             assertEquals(42, m.fixedChromeDp)
             assertEquals(0.dp, m.liftHeight)
         }
@@ -155,7 +155,7 @@ class KeyboardMetricsAndAutofillCoreTest {
         assertEquals(0, CandidateFontScale.STANDARD.level)
         assertEquals(34.dp, mStandard.topBarHeight)
         assertEquals(29.dp, mStandard.candidateChipHeight)
-        assertEquals(15.5f, mStandard.candidateFontSizeSp, 0.001f)
+        assertEquals(18f, mStandard.candidateFontSizeSp, 0.001f)
         assertEquals(42, mStandard.fixedChromeDp)
         assertEquals(252.dp, mStandard.frameHeight)
 
@@ -167,7 +167,7 @@ class KeyboardMetricsAndAutofillCoreTest {
         assertEquals(1, CandidateFontScale.LARGE.level)
         assertEquals(38.dp, mLarge.topBarHeight)
         assertEquals(33.dp, mLarge.candidateChipHeight)
-        assertEquals(17.0f, mLarge.candidateFontSizeSp, 0.001f)
+        assertEquals(20f, mLarge.candidateFontSizeSp, 0.001f)
         assertEquals(46, mLarge.fixedChromeDp)
         assertEquals(256.dp, mLarge.frameHeight)
 
@@ -179,7 +179,7 @@ class KeyboardMetricsAndAutofillCoreTest {
         assertEquals(2, CandidateFontScale.EXTRA_LARGE.level)
         assertEquals(44.dp, mExtraLarge.topBarHeight)
         assertEquals(38.dp, mExtraLarge.candidateChipHeight)
-        assertEquals(19.5f, mExtraLarge.candidateFontSizeSp, 0.001f)
+        assertEquals(22f, mExtraLarge.candidateFontSizeSp, 0.001f)
         assertEquals(52, mExtraLarge.fixedChromeDp)
         assertEquals(262.dp, mExtraLarge.frameHeight)
 
@@ -217,7 +217,7 @@ class KeyboardMetricsAndAutofillCoreTest {
         val defaults = AppSettings()
         assertEquals(KeyboardMetrics.DEFAULT_LEVEL, defaults.keyboardHeightLevel)
         assertEquals(KeyboardMetrics.DEFAULT_BOTTOM_LIFT_DP, defaults.keyboardBottomLiftDp)
-        assertEquals(36, defaults.resolvedBottomLiftDp())
+        assertEquals(12, defaults.resolvedBottomLiftDp())
         assertEquals(CandidateFontScale.STANDARD, defaults.candidateFontScale)
         assertEquals(OneHandedMode.OFF, defaults.oneHandedMode)
         assertFalse(defaults.t9LeftHandedMirror)
@@ -225,8 +225,8 @@ class KeyboardMetricsAndAutofillCoreTest {
         val defaultMetrics = KeyboardMetrics.fromSettings(defaults)
         assertEquals(1.08f, defaultMetrics.scale, 0.0001f)
         assertEquals(227.dp, defaultMetrics.keyAreaHeight)
-        assertEquals(36.dp, defaultMetrics.liftHeight)
-        assertEquals(305.dp, defaultMetrics.frameHeight)
+        assertEquals(12.dp, defaultMetrics.liftHeight)
+        assertEquals(281.dp, defaultMetrics.frameHeight)
 
         // Pure helper migration from legacy LIFT levels 0..4 -> 0/8/16/24/32dp
         for (lvl in 0..4) {
@@ -446,9 +446,9 @@ class KeyboardMetricsAndAutofillCoreTest {
         )
         assertEquals(1.0f, mi15.widthScale, 0.0001f)
         assertEquals(227.dp, mi15.keyAreaHeight)
-        assertEquals(36.dp, mi15.liftHeight)
-        assertEquals(305.dp, mi15.frameHeight)
-        assertEquals(15.5f, mi15.candidateFontSizeSp, 0.001f)
+        assertEquals(12.dp, mi15.liftHeight)
+        assertEquals(281.dp, mi15.frameHeight)
+        assertEquals(18f, mi15.candidateFontSizeSp, 0.001f)
         assertEquals(13.5f, mi15.preeditFontSizeSp, 0.001f)
 
         val mi15Baseline = KeyboardMetrics.resolve(
@@ -505,9 +505,15 @@ class KeyboardMetricsAndAutofillCoreTest {
             "默认",
             com.typefree.ime.ime.ToolPanelAdjustHelper.formatCompactSubtitle(
                 1,
-                36,
+                12,
                 CandidateFontScale.STANDARD,
                 com.typefree.ime.i18n.AppLang.ZH_CN
+            )
+        )
+        assertEquals(
+            "垫高 36dp",
+            com.typefree.ime.ime.ToolPanelAdjustHelper.formatCompactSubtitle(
+                1, 36, CandidateFontScale.STANDARD, com.typefree.ime.i18n.AppLang.ZH_CN
             )
         )
         assertEquals(
@@ -970,7 +976,7 @@ class KeyboardMetricsAndAutofillCoreTest {
         for (m in listOf(mMin, mStd, mDef, mMax)) {
             assertEquals(34.dp, m.topBarHeight)
             assertEquals(42, m.fixedChromeDp)
-            assertEquals(15.5f, m.candidateFontSizeSp, 0.001f)
+            assertEquals(18f, m.candidateFontSizeSp, 0.001f)
             assertEquals(28.dp, m.topBarActionButtonSize)
             assertEquals(1.00f, m.subFontScale, 0.0001f)
             assertEquals(36.dp, m.liftHeight)
@@ -1054,21 +1060,21 @@ class KeyboardMetricsAndAutofillCoreTest {
         )
         assertEquals(56, draggedUpLift)
 
-        // Detent haptic triggers when crossing default 1.08f / 36dp or hitting bounds
-        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.07f, 1.08f, 36, 36))
-        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(0.86f, 0.85f, 36, 36))
-        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.24f, 1.25f, 36, 36))
-        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.08f, 1.08f, 35, 36))
+        // Detent haptic triggers when crossing default 1.08f / 12dp or hitting bounds
+        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.07f, 1.08f, 12, 12))
+        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(0.86f, 0.85f, 12, 12))
+        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.24f, 1.25f, 12, 12))
+        assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.08f, 1.08f, 11, 12))
         assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.08f, 1.08f, 1, 0))
         assertTrue(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.08f, 1.08f, 63, 64))
         assertFalse(com.typefree.ime.ime.InlineResizeMath.shouldTriggerDetentHaptic(1.02f, 1.03f, 20, 21))
 
-        // 4. ToolPanelAdjustHelper continuous percentage subtitle & reset default (108% + 36dp)
+        // 4. ToolPanelAdjustHelper continuous percentage subtitle & reset default (108% + 12dp)
         assertEquals(
             "103%",
             com.typefree.ime.ime.ToolPanelAdjustHelper.formatCompactSubtitle(
                 heightLevel = 0,
-                bottomLiftDp = 36,
+                bottomLiftDp = 12,
                 fontScale = CandidateFontScale.STANDARD,
                 lang = com.typefree.ime.i18n.AppLang.ZH_CN,
                 heightScale = 1.03f
@@ -1077,7 +1083,7 @@ class KeyboardMetricsAndAutofillCoreTest {
         assertTrue(
             com.typefree.ime.ime.ToolPanelAdjustHelper.isAllDefault(
                 heightLevel = 1,
-                bottomLiftDp = 36,
+                bottomLiftDp = 12,
                 fontScale = CandidateFontScale.STANDARD,
                 heightScale = 1.08f
             )
@@ -1087,6 +1093,6 @@ class KeyboardMetricsAndAutofillCoreTest {
         )
         assertEquals(-1f, reset.keyboardHeightScale, 0.0001f)
         assertEquals(1.08f, reset.resolvedHeightScale(), 0.0001f)
-        assertEquals(36, reset.resolvedBottomLiftDp())
+        assertEquals(12, reset.resolvedBottomLiftDp())
     }
 }

@@ -52,7 +52,7 @@ class V391SettingsAndOnboardingUiTest {
 
         val defaultSettings = AppSettings()
         assertFalse(KeyboardStudioV391Helper.isHeightOrBottomLiftCustomized(defaultSettings))
-        assertEquals(305.dp, KeyboardMetrics.fromSettings(defaultSettings, isLandscape = false).frameHeight)
+        assertEquals(281.dp, KeyboardMetrics.fromSettings(defaultSettings, isLandscape = false).frameHeight)
 
         // Legacy user upgrading with LIFT level 3 (24dp) and keyboardBottomLiftDp = -1:
         // Selecting Comfort (+2, 114%) MUST preserve the 24dp bottom cushion rather than zeroing it!
@@ -94,14 +94,14 @@ class V391SettingsAndOnboardingUiTest {
         assertEquals(56.dp, mCompactMaxXl.liftHeight)
         assertEquals(293.dp, mCompactMaxXl.frameHeight) // 52 + 185 + 56
 
-        // Reset restores default 108% + 36dp cushion state (42 + 227 + 36 = 305dp)
+        // Reset restores default 108% + 12dp cushion state (42 + 227 + 12 = 281dp)
         val reset = KeyboardStudioV391Helper.resetHeightAndBottomLift(comfortPlus48)
         assertFalse(KeyboardStudioV391Helper.isHeightOrBottomLiftCustomized(reset))
         assertEquals(KeyboardMetrics.DEFAULT_LEVEL, reset.keyboardHeightLevel)
         assertEquals(KeyboardMetrics.DEFAULT_BOTTOM_LIFT_DP, reset.keyboardBottomLiftDp)
         assertEquals(KeyboardMetrics.DEFAULT_LIFT_LEVEL, reset.keyboardLiftLevel)
         assertEquals(KeyboardHeightMode.LIFT, reset.keyboardHeightMode)
-        assertEquals(305.dp, KeyboardMetrics.fromSettings(reset, isLandscape = false).frameHeight)
+        assertEquals(281.dp, KeyboardMetrics.fromSettings(reset, isLandscape = false).frameHeight)
     }
 
     @Test
@@ -118,13 +118,13 @@ class V391SettingsAndOnboardingUiTest {
         assertEquals("舒適 114%", KeyboardStudioV391Helper.keyHeightOptionLabel(2, AppLang.ZH_TW))
 
         // Candidate font scale option labels (Issue #6)
-        assertEquals("标准 (15sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.STANDARD, AppLang.ZH_CN))
-        assertEquals("偏大 (17sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.LARGE, AppLang.ZH_CN))
-        assertEquals("超大 (19.5sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.EXTRA_LARGE, AppLang.ZH_CN))
-        assertEquals("Standard (15sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.STANDARD, AppLang.EN))
-        assertEquals("Large (17sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.LARGE, AppLang.EN))
-        assertEquals("Extra Large (19.5sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.EXTRA_LARGE, AppLang.EN))
-        assertEquals("標準 (15sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.STANDARD, AppLang.ZH_TW))
+        assertEquals("标准 (18sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.STANDARD, AppLang.ZH_CN))
+        assertEquals("偏大 (20sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.LARGE, AppLang.ZH_CN))
+        assertEquals("超大 (22sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.EXTRA_LARGE, AppLang.ZH_CN))
+        assertEquals("Standard (18sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.STANDARD, AppLang.EN))
+        assertEquals("Large (20sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.LARGE, AppLang.EN))
+        assertEquals("Extra Large (22sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.EXTRA_LARGE, AppLang.EN))
+        assertEquals("標準 (18sp)", KeyboardStudioV391Helper.candidateFontScaleOptionLabel(CandidateFontScale.STANDARD, AppLang.ZH_TW))
 
         // Spacebar long-press option labels
         assertEquals("按住说话（松手上屏）", KeyboardStudioV391Helper.spaceLongPressOptionLabel(SpaceLongPressAction.VOICE_HOLD, AppLang.ZH_CN))

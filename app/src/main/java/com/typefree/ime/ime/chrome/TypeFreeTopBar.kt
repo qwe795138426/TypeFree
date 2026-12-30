@@ -76,6 +76,8 @@ import com.typefree.ime.i18n.AppStrings
 import com.typefree.ime.i18n.LocalAppLanguage
 import com.typefree.ime.i18n.tr
 import com.typefree.ime.ime.ImeLogic
+import com.typefree.ime.ime.VoiceDrag
+import com.typefree.ime.ui.theme.TypeFreeRose
 import com.typefree.ime.ime.ImeUiAction
 import com.typefree.ime.ime.ImeUiState
 import com.typefree.ime.ime.autofill.InflatedInlineChip
@@ -372,7 +374,9 @@ fun TypeFreeTopBar(
     val swipeThresholdPx = with(density) { 42.dp.toPx() }
     val currentTab by rememberUpdatedState(uiState.tabMode)
     val currentOnSelectTab by rememberUpdatedState(onSelectTabMode)
-    val freshClip = if (settings.clipboardEnabled && settings.clipboardQuickPasteSuggestion) {
+    val freshClip = if (settings.clipboardEnabled && settings.clipboardQuickPasteSuggestion &&
+        !uiState.isIncognitoMode && !settings.manualIncognitoMode && !uiState.isAiInlineInputActive &&
+        !com.typefree.ime.ime.ImeLogic.isPasswordEditorInputType(uiState.currentInputType)) {
         uiState.freshClipboardBannerItem
     } else {
         null
@@ -534,7 +538,8 @@ fun TypeFreeTopBar(
                         isRecordingInPlace = uiState.voicePhase is VoicePhase.Recording,
                         onTapSwitchToVoice = { onSelectTabMode(KeyboardTabMode.VOICE) },
                         onStartVoiceDictation = onStartVoiceDictation,
-                        onStopVoiceDictation = onStopVoiceDictation
+                        onStopVoiceDictation = onStopVoiceDictation,
+                        onCancel = { onAction(ImeUiAction.CancelHeldVoice) }
                     )
                     if (showHideBtn && !isUltraNarrow) {
                         TopBarHideKeyboardButton(
@@ -588,7 +593,10 @@ fun TypeFreeTopBar(
                 hasPriorityBanner = hasPriorityBanner,
                 isClipboardBannerActive = isClipboardBannerActive || isInlineAutofillBannerActive,
                 wantAskAi = wantAskAi,
-                wantVoicePen = effectiveShowPen,
+                // On phones give the middle slot to punctuation instead of showing two AI actions.
+                // Explicit text labels, pinned tools, and selection actions still take priority.
+                wantVoicePen = effectiveShowPen && !(preferIconOnlyAi && wantAskAi &&
+                    maxWidth < 400.dp && uiState.rawSelectedText.isBlank()),
                 lang = appLang,
                 hasActiveSelection = uiState.rawSelectedText.isNotBlank(),
                 measuredAskAiFullDp = measuredAskAiDp,
@@ -832,10 +840,9 @@ fun TypeFreeTopBar(
                         Row(
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .height(26.dp)
-                                .clip(RoundedCornerShape(13.dp))
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(palette.panelAccentSolid.copy(alpha = 0.15f))
-                                .border(1.dp, palette.panelAccentSolid.copy(alpha = 0.48f), RoundedCornerShape(13.dp))
                                 .clickable { onPasteClipboardText(smart.extractedValue) }
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -850,18 +857,17 @@ fun TypeFreeTopBar(
                             Text(
                                 text = smart.extractedValue,
                                 color = clipTint,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Row(
                             modifier = Modifier
-                                .height(26.dp)
-                                .clip(RoundedCornerShape(13.dp))
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(palette.keyCapBg)
-                                .border(1.dp, palette.keyBorder, RoundedCornerShape(13.dp))
                                 .clickable { onPasteClipboardText(freshClip.text) }
                                 .padding(horizontal = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -876,17 +882,16 @@ fun TypeFreeTopBar(
                             Text(
                                 text = tr("全文", "Full", "全文"),
                                 color = palette.keyTextPrimary,
-                                fontSize = 10.5.sp,
+                                fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .requiredSize(22.dp)
+                                .requiredSize(32.dp)
                                 .clip(CircleShape)
                                 .background(palette.keyCapBg)
-                                .border(1.dp, palette.keyBorder, CircleShape)
                                 .clickable(onClick = onDismissFreshClipboardBanner),
                             contentAlignment = Alignment.Center
                         ) {
@@ -908,10 +913,9 @@ fun TypeFreeTopBar(
                         Row(
                             modifier = Modifier
                                 .weight(1f, fill = false)
-                                .height(26.dp)
-                                .clip(RoundedCornerShape(13.dp))
+                                .height(36.dp)
+                                .clip(RoundedCornerShape(8.dp))
                                 .background(palette.panelAccentSolid.copy(alpha = 0.15f))
-                                .border(1.dp, palette.panelAccentSolid.copy(alpha = 0.48f), RoundedCornerShape(13.dp))
                                 .clickable { onPasteClipboardText(freshClip.text) }
                                 .padding(horizontal = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -926,18 +930,17 @@ fun TypeFreeTopBar(
                             Text(
                                 text = tr("粘贴「$previewText」", "Paste \"$previewText\"", "貼上「$previewText」"),
                                 color = clipTint,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .requiredSize(22.dp)
+                                .requiredSize(32.dp)
                                 .clip(CircleShape)
                                 .background(palette.keyCapBg)
-                                .border(1.dp, palette.keyBorder, CircleShape)
                                 .clickable(onClick = onDismissFreshClipboardBanner),
                             contentAlignment = Alignment.Center
                         ) {
@@ -947,6 +950,36 @@ fun TypeFreeTopBar(
                                 tint = palette.keyTextMuted,
                                 modifier = Modifier.size(10.dp)
                             )
+                        }
+                    }
+                }
+            } else if (isQwertyRightCluster && !hasPriorityBanner && !uiState.isExpressionPanelOpen &&
+                uiState.rawSelectedText.isBlank() && !uiState.isIncognitoMode && !uiState.isFlypyComposing &&
+                !ImeLogic.isPasswordEditorInputType(uiState.currentInputType)) {
+                // Only use free space. Pinned tools, undo, autofill and voice keep their own slots.
+                BoxWithConstraints(Modifier.weight(1f).fillMaxHeight()) {
+                    val chinese = uiState.isFlypyChineseMode
+                    val library = TopBarToolIds.SYMBOLS !in leftTools && maxWidth >= 44.dp
+                    val available = maxWidth - if (library) 44.dp else 0.dp
+                    val marks = remember(chinese) {
+                        if (chinese) listOf("？", "！", "、", "……") else listOf("?", "!", "@", "#")
+                    }
+                    Row(Modifier.fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
+                        if (library) {
+                            Box(Modifier.width(44.dp).fillMaxHeight().clickable {
+                                onAction(ImeUiAction.OpenExpressionPanel(ExpressionTab.SYMBOL))
+                            }, contentAlignment = Alignment.Center) {
+                                Text(tr("符号", "Sym", "符號"), color = palette.panelAccent, fontSize = 13.sp, maxLines = 1)
+                            }
+                        }
+                        val count = (available.value / 36f).toInt().coerceIn(0, marks.size)
+                        repeat(count) { index ->
+                            val mark = marks[index]
+                            Box(Modifier.width(36.dp).fillMaxHeight().clickable {
+                                onAction(ImeUiAction.CommitSecondarySymbol(mark))
+                            }, contentAlignment = Alignment.Center) {
+                                Text(mark, fontSize = 18.sp, color = palette.keyTextPrimary, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -1022,7 +1055,8 @@ fun TypeFreeTopBar(
                     isRecordingInPlace = uiState.voicePhase is VoicePhase.Recording,
                     onTapSwitchToVoice = { onSelectTabMode(KeyboardTabMode.VOICE) },
                     onStartVoiceDictation = onStartVoiceDictation,
-                    onStopVoiceDictation = onStopVoiceDictation
+                    onStopVoiceDictation = onStopVoiceDictation,
+                    onCancel = { onAction(ImeUiAction.CancelHeldVoice) }
                 )
                 if (showHideBtn) {
                     // 8dp anti-mis-tap spacing (3dp row spacing + 5dp spacer) between hold-voice capsule and Hide Keyboard
@@ -1040,9 +1074,8 @@ fun TypeFreeTopBar(
                 Row(
                     modifier = Modifier
                         .height(29.dp)
-                        .clip(RoundedCornerShape(14.5.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .background(palette.capsuleTrackBg)
-                        .border(1.dp, palette.keyBorder, RoundedCornerShape(14.5.dp))
                         .padding(2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -1228,12 +1261,8 @@ private fun TopBarVoicePenPill(
     Row(
         modifier = Modifier
             .height(29.dp)
-            .clip(RoundedCornerShape(14.5.dp))
-            .background(if (isHighlighted) palette.primaryMicSolid else palette.keyCapBg)
-            .then(
-                if (isHighlighted) Modifier
-                else Modifier.border(1.dp, palette.keyBorder, RoundedCornerShape(14.5.dp))
-            )
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isHighlighted) palette.primaryMicSolid else Color.Transparent)
             .clickable(onClick = onClick)
             .padding(horizontal = if (isEn) 7.dp else 8.5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1255,7 +1284,6 @@ private fun TopBarVoicePenPill(
     }
 }
 
-private val AskAiPillIndigo = Color(0xFF6366F1)
 
 @Composable
 fun TopBarAskAiPill(
@@ -1265,15 +1293,15 @@ fun TopBarAskAiPill(
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
     val isEn = LocalAppLanguage.current == AppLang.EN
-    val fgColor = if (palette.isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)
-    val bgAlpha = if (isSelectionActive) 0.24f else if (palette.isDark) 0.17f else 0.12f
+    val fgColor = if (isSelectionActive) palette.panelAccent else palette.keyTextPrimary
+    val background = if (isSelectionActive) fgColor.copy(alpha = 0.12f) else Color.Transparent
     if (compactIconOnly) {
         Box(
             modifier = Modifier
                 .width(34.dp)
                 .height(32.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(AskAiPillIndigo.copy(alpha = bgAlpha))
+                .background(background)
                 .clickable(onClick = onClick),
             contentAlignment = Alignment.Center
         ) {
@@ -1289,15 +1317,8 @@ fun TopBarAskAiPill(
     Row(
         modifier = Modifier
             .height(29.dp)
-            .clip(RoundedCornerShape(14.5.dp))
-            .background(AskAiPillIndigo.copy(alpha = bgAlpha))
-            .then(
-                if (isSelectionActive) {
-                    Modifier.border(1.dp, AskAiPillIndigo.copy(alpha = 0.55f), RoundedCornerShape(14.5.dp))
-                } else {
-                    Modifier
-                }
-            )
+            .clip(RoundedCornerShape(8.dp))
+            .background(background)
             .clickable(onClick = onClick)
             .padding(horizontal = if (isEn) 7.dp else 8.5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1324,7 +1345,8 @@ private fun QwertyTopBarHoldVoiceCapsule(
     isRecordingInPlace: Boolean,
     onTapSwitchToVoice: () -> Unit,
     onStartVoiceDictation: () -> Unit,
-    onStopVoiceDictation: () -> Unit
+    onStopVoiceDictation: () -> Unit,
+    onCancel: () -> Unit
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
     val view = LocalView.current
@@ -1332,22 +1354,26 @@ private fun QwertyTopBarHoldVoiceCapsule(
     val currentOnTap by rememberUpdatedState(onTapSwitchToVoice)
     val currentOnStart by rememberUpdatedState(onStartVoiceDictation)
     val currentOnStop by rememberUpdatedState(onStopVoiceDictation)
+    val currentCancel by rememberUpdatedState(onCancel)
+    var cancelHover by remember { mutableStateOf(false) }
     var isHoldingMic by remember { mutableStateOf(false) }
 
     val activeHighlight = isHoldingMic || isRecordingInPlace
-    val bgColor = if (activeHighlight) palette.panelAccentSolid else palette.primaryMicSolid
+    val bgColor = if (cancelHover) TypeFreeRose else if (activeHighlight) palette.panelAccentSolid else palette.primaryMicSolid
     val fgColor = if (activeHighlight) Color.White else palette.onPrimaryMic
 
     Row(
         modifier = Modifier
             .height(29.dp)
-            .clip(RoundedCornerShape(14.5.dp))
+            .clip(RoundedCornerShape(8.dp))
             .background(bgColor)
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     down.consume()
                     var holdTriggered = false
+                    var released = false
+                    val drag = VoiceDrag()
                     val holdJob: Job = scope.launch {
                         delay(ImeLogic.TOP_BAR_VOICE_HOLD_MS)
                         holdTriggered = true
@@ -1358,21 +1384,26 @@ private fun QwertyTopBarHoldVoiceCapsule(
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
-                            val change = event.changes.firstOrNull { it.id == down.id }
-                                ?: event.changes.firstOrNull()
-                                ?: break
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.isConsumed) break
+                            val delta = change.position - down.position
+                            if (!holdTriggered && delta.getDistance() > 18.dp.toPx()) break
+                            if (holdTriggered) cancelHover = drag.move(delta.x / density, delta.y / density)
+                            change.consume()
                             if (!change.pressed) {
-                                change.consume()
+                                released = true
                                 break
                             }
                         }
                     } finally {
                         holdJob.cancel()
                         isHoldingMic = false
+                        cancelHover = false
+                        if (holdTriggered) {
+                            if (drag.shouldCancel(released)) currentCancel() else currentOnStop()
+                        }
                     }
-                    if (holdTriggered) {
-                        currentOnStop()
-                    } else {
+                    if (!holdTriggered && released) {
                         view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
                         currentOnTap()
                     }
@@ -1384,12 +1415,16 @@ private fun QwertyTopBarHoldVoiceCapsule(
     ) {
         Icon(
             imageVector = TypeFreeIcons.Mic,
-            contentDescription = tr("轻点切语音 / 按住说上屏", "Tap for Voice / Hold to dictate", "輕點切語音 / 按住說上屏"),
+            contentDescription = tr("轻点切语音 / 按住说话，上滑取消", "Tap for Voice / Hold to dictate, slide up to cancel", "輕點切語音 / 按住說話，上滑取消"),
             tint = fgColor,
             modifier = Modifier.size(14.dp)
         )
         Text(
-            text = if (activeHighlight) tr("松手上屏", "Release", "放開上屏") else tr("语音", "Voice", "語音"),
+            text = when {
+                cancelHover -> tr("松手取消", "Cancel", "放開取消")
+                activeHighlight -> tr("上滑取消", "Slide up", "上滑取消")
+                else -> tr("语音", "Voice", "語音")
+            },
             color = fgColor,
             fontSize = if (LocalAppLanguage.current == AppLang.EN) 10.5.sp else 11.sp,
             fontWeight = FontWeight.Bold,

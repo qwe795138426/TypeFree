@@ -30,8 +30,11 @@ class TypeFreeApp : Application() {
     lateinit var repository: AppRepository
         private set
 
-    lateinit var aiEngine: AiPipelineEngine
-        private set
+    // Model registry recovery scans disk. Share one synchronized instance between
+    // background warm-up and any early voice request, never the isolated AI service.
+    val aiEngine: AiPipelineEngine by lazy {
+        AiPipelineEngine(localAiClient = localAiClient, localModelRegistry = localModelRegistry)
+    }
 
     lateinit var rimeDataManager: RimeDataManager
         private set
@@ -42,11 +45,13 @@ class TypeFreeApp : Application() {
     lateinit var rimeInputEngine: RimeInputEngine
         private set
 
-    lateinit var localAiClient: LocalAiServiceClient
-        private set
-
-    lateinit var localModelRegistry: LocalModelRegistry
-        private set
+    val localAiClient: LocalAiServiceClient by lazy {
+        check(!ProcessUtil.isLocalAiProcess(this))
+        LocalAiServiceClient(this)
+    }
+    val localModelRegistry: LocalModelRegistry by lazy {
+        LocalModelRegistry(context = this, localAiClient = localAiClient)
+    }
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val flypyLoading = AtomicBoolean(false)
@@ -102,15 +107,7 @@ class TypeFreeApp : Application() {
         }
         LocalInferenceEngineBootstrap.initialize(this)
         repository = AppRepository(this)
-        localAiClient = LocalAiServiceClient(this)
-        localModelRegistry = LocalModelRegistry(
-            context = this,
-            localAiClient = localAiClient
-        )
-        aiEngine = AiPipelineEngine(
-            localAiClient = localAiClient,
-            localModelRegistry = localModelRegistry
-        )
+
         rimeDataManager = RimeDataManager(this)
         userDirectCommandRegistry = UserDirectCommandRegistry(rimeDataManager.sharedDir)
         rimeDataManager.setFuzzyPinyinConfigOnly(repository.settings.value.fuzzyPinyinConfig)
@@ -130,8 +127,11 @@ class TypeFreeApp : Application() {
         )
         rimeInputEngine.setFixedCandidateOrder(repository.settings.value.fixedCandidateOrder)
         TypeFreeBubbleController.syncBubbleService(this)
-        ensureFlypyDictionaryLoaded()
         ensureRimeDeployed()
+        ensureFlypyDictionaryLoaded()
+        appScope.launch {
+            runCatching { aiEngine }.onFailure { Log.w("TypeFreeApp", "AI warm-up deferred", it) }
+        }
     }
 
     fun ensureRimeDeployed() {
