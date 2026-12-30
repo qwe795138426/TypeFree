@@ -20,7 +20,7 @@ sealed interface ImeUiAction {
     data object OpenHelpMeWrite : ImeUiAction
     data object CloseSubPanel : ImeUiAction
     data object DismissSpeakToEdit : ImeUiAction
-    data class Continuous(val control: ContinuousControl) : ImeUiAction
+    data class Continuous(val control: ContinuousControl, val inputSessionToken: Int? = null) : ImeUiAction
     data object OpenClipboard : ImeUiAction
     data object CloseClipboard : ImeUiAction
     data class OpenExpressionPanel(val tab: ExpressionTab = ExpressionTab.EMOJI) : ImeUiAction

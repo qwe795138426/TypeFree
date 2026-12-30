@@ -25,14 +25,14 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
     private val power by lazy { host.getSystemService(PowerManager::class.java) }
     private val keyguard by lazy { host.getSystemService(KeyguardManager::class.java) }
 
-    private fun safe(): Boolean {
+    private fun safe(owner: InputConnection? = connection): Boolean {
         val info = host.currentInputEditorInfo ?: return false
         return host.isInputViewShown && power.isInteractive && !keyguard.isKeyguardLocked &&
             info.inputType and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT &&
             !ImeLogic.isIncognitoImeOptions(info.imeOptions, info.inputType, settings.manualIncognitoMode) &&
             !state.isIncognitoMode && !state.isFlypyComposing && !state.isAiInlineInputActive && !composing &&
             state.tabMode == KeyboardTabMode.VOICE && state.voicePhase !is VoicePhase.Recording &&
-            state.voicePhase !is VoicePhase.Processing && host.currentInputConnection() === connection
+            state.voicePhase !is VoicePhase.Processing && owner != null && host.currentInputConnection() === owner
     }
 
     private fun display(ui: ContinuousUi?) = host.stateFlow.update { it.copy(continuous = ui) }
@@ -65,14 +65,10 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
     }
 
     @RequiresApi(31)
-    private fun snapshot(before: Int): CorrectionTarget? {
-        if (!safe()) return null
-        val window = connection?.getSurroundingText(before, 0, 0) ?: return null
-        val text = window.text.toString()
-        if (window.offset < 0 || window.selectionStart != before || window.selectionEnd != text.length ||
-            text.length > CORRECTION_LIMIT || window.offset > Int.MAX_VALUE - text.length ||
-            !CorrectionGrammar.validUtf16(text)) return null
-        return CorrectionTarget(window.offset, text, window.selectionEnd > window.selectionStart)
+    private fun snapshot(before: Int, owner: InputConnection? = connection): CorrectionTarget? {
+        if (!safe(owner)) return null
+        val window = owner?.getSurroundingText(before, 0, 0) ?: return null
+        return verifiedTarget(before, window.offset, window.selectionStart, window.selectionEnd, window.text.toString())
     }
 
     private val editor = object : CorrectionEditor {
@@ -95,7 +91,14 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
         }
     }
 
-    fun control(control: ContinuousControl) {
+    private fun feedback(message: String) {
+        host.showQuickActionToast(message)
+        // Speak-to-edit doesn't always render the keyboard's quick-action banner.
+        android.widget.Toast.makeText(host, message, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    fun control(action: ImeUiAction.Continuous) {
+        val control = action.control
         when (control) {
             ContinuousControl.CANCEL -> endSession()
             ContinuousControl.PAUSE, ContinuousControl.END -> {
@@ -104,37 +107,49 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
                     display(ContinuousUi("等待最后一段转写", finishing = true))
                 }
             }
-            ContinuousControl.START, ContinuousControl.RESUME -> {
-                if (Build.VERSION.SDK_INT < 31 || job?.isCompleted == false || host.voiceController.releasingRecorder) return
-                if (control == ContinuousControl.START) {
-                    connection = host.currentInputConnection() ?: return
-                    val selected = state.effectiveSelectedText
-                    if (selected.length > CORRECTION_LIMIT || state.textEditSelectedCharCount > CORRECTION_LIMIT) {
-                        return endSession("请选择不超过 512 字符的文字")
-                    }
-                    val target = runCatching { snapshot(0) }.getOrNull()
-                    if (target == null || target.text != selected) return endSession("无法安全定位光标或当前字段受保护")
-                    turn = DictationTurn(target)
+            ContinuousControl.START -> startContinuous(
+                action, state, Build.VERSION.SDK_INT,
+                busy = job?.isCompleted == false || host.voiceController.releasingRecorder,
+                composing = composing,
+                hasPermission = {
+                    host.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                },
+                connection = { host.currentInputConnection() },
+                snapshot = { if (Build.VERSION.SDK_INT >= 31) snapshot(0, it) else null },
+                reject = ::feedback
+            ) { owner, current ->
+                connection = owner
+                turn = current
+                launchCapture(current)
+            }
+            ContinuousControl.RESUME -> {
+                if (job?.isCompleted == false || host.voiceController.releasingRecorder) {
+                    return feedback("上一段语音尚未结束，请稍后重试")
                 }
-                val current = turn ?: return
+                val current = turn ?: return feedback("会话已结束，请重新开始")
                 if (!editor.matches(current.target)) return endSession("文字已变化，未开始录音")
-                val stop = CompletableDeferred<Boolean>()
-                finish = stop
-                job = host.scope.launch(start = CoroutineStart.LAZY) {
-                    try {
-                        val paused = capture(current, stop)
-                        ensureActive()
-                        if (paused) display(ContinuousUi(current.status, paused = true, preview = current.pending?.text))
-                        else endSession()
-                    } catch (e: CancellationException) {
-                        if (isActive) endSession("转写超时，连续听写已停止")
-                        throw e
-                    } catch (_: Exception) {
-                        if (isActive) endSession("录音、转写或定位失败，已停止；请核对最后一段")
-                    }
-                }.also { it.start() }
+                launchCapture(current)
             }
         }
+    }
+
+    private fun launchCapture(current: DictationTurn) {
+        val stop = CompletableDeferred<Boolean>()
+        finish = stop
+        job = host.scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                val paused = capture(current, stop)
+                ensureActive()
+                if (paused) display(ContinuousUi(current.status, paused = true, preview = current.pending?.text))
+                else endSession()
+            } catch (e: CancellationException) {
+                if (isActive) endSession("转写超时，连续听写已停止")
+                throw e
+            } catch (_: Exception) {
+                if (isActive) endSession("录音、转写或定位失败，已停止；请核对最后一段")
+            }
+        }.also { it.start() }
     }
 
     private suspend fun capture(current: DictationTurn, stop: CompletableDeferred<Boolean>): Boolean = coroutineScope {

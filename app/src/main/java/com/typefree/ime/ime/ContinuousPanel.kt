@@ -29,13 +29,15 @@ internal fun ContinuousButton(state: ImeUiState, onAction: (ImeUiAction) -> Unit
     if (Build.VERSION.SDK_INT < 31 || state.isIncognitoMode || state.isAiInlineInputActive ||
         ImeLogic.isPasswordEditorInputType(state.currentInputType)) return
     val palette = LocalTypeFreeKeyboardPalette.current
-    Text(
-        if (state.effectiveSelectedText.isBlank()) "智能连说" else "口述纠错",
-        color = palette.panelAccentSolid, fontSize = 13.sp,
-        modifier = modifier.background(palette.keyCapBg).clickable {
-            onAction(ImeUiAction.Continuous(ContinuousControl.START))
-        }.padding(8.dp)
-    )
+    androidx.compose.runtime.key(state.inputSessionToken) {
+        Text(
+            if (state.effectiveSelectedText.isBlank()) "智能连说" else "口述纠错",
+            color = palette.panelAccentSolid, fontSize = 13.sp,
+            modifier = modifier.background(palette.keyCapBg)
+                .clickable(onClick = continuousStartClick(state.inputSessionToken, onAction))
+                .padding(8.dp)
+        )
+    }
 }
 
 @Composable

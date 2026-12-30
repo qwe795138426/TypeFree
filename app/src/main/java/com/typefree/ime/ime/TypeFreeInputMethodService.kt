@@ -1056,7 +1056,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     private fun handleImeUiAction(action: ImeUiAction) {
         if (_imeState.value.continuous != null && action !is ImeUiAction.Continuous) return
         when (action) {
-            is ImeUiAction.Continuous -> continuous.control(action.control)
+            is ImeUiAction.Continuous -> continuous.control(action)
             is ImeUiAction.SelectTab -> {
                 if (_imeState.value.isAiInlineInputActive && action.tab == KeyboardTabMode.VOICE) {
                     if (_imeState.value.isFlypyComposing) typingController.resetComposing()
