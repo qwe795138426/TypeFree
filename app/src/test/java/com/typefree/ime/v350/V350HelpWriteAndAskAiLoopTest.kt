@@ -39,6 +39,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.job
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -603,6 +612,69 @@ class V350HelpWriteAndAskAiLoopTest {
     // =========================================================================
     // 5. 帮写有草稿态：免开口芯片与按住说话成稿的原地替换闭环
     // =========================================================================
+
+    private fun checkFullField(action: String, original: String, changeWhitespace: Boolean = false) = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            requests += Buffer().also { request.body!!.writeTo(it) }.readUtf8()
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                .body("""{"choices":[{"message":{"content":"新正文"}}]}""".toResponseBody()).build()
+        }.build()
+        val editor = SimulatedEditorInputConnection(original)
+        val host = FullSimulatedImeHost(aiEngine = AiPipelineEngine(httpClient = client), mockConnection = editor)
+        host.repository.updateSettings { settings ->
+            settings.copy(pipelineMode = com.typefree.ime.data.PipelineMode.DUAL_STAGE,
+                llmConfig = settings.llmConfig.copy(apiKey = "fake", baseUrl = "https://example.invalid/v1"))
+        }
+        val controller = VoiceController(host, { error("Unexpected recording") }, {}, {})
+        try {
+            if (action == "draft") {
+                controller.openOrRestoreVoicePenPanel()
+                controller.runHelpWriteDraftTransform(HelpWritePromptPreset("transform_polish", "润色", "润色"))
+            } else controller.openAskAiCardPanel()
+            withTimeout(5000) { host.scope.coroutineContext.job.children.toList().joinAll() }
+            val request = requests.single()
+            assertTrue(request.contains("原文甲"))
+            assertFalse(request.contains("  原文甲"))
+            assertFalse(request.contains("原文甲\\n\\t"))
+            if (action != "draft") {
+                assertEquals("新正文", host.stateFlow.value.askAiAnswer)
+                if (changeWhitespace) editor.commitText(" ", 1)
+                if (action == "clear") controller.dismissAskAiAndClearEditor() else controller.commitAskAiAnswerToEditor()
+            }
+            if (changeWhitespace) {
+                assertEquals(original + " ", editor.currentText())
+                assertTrue(host.undoSnapshots.isEmpty())
+                assertEquals(VoiceSubPanel.ASK_AI_CARD, host.stateFlow.value.voiceSubPanel)
+            } else {
+                assertEquals(if (action == "clear") "" else "新正文", editor.currentText())
+                assertEquals(original, host.undoSnapshots.single().replacedOriginalText)
+                assertTrue(host.triggerUndo())
+                assertEquals(original, editor.currentText())
+            }
+        } finally { host.dispose() }
+    }
+
+    @Test fun draftKeepsExactWhitespaceForVerificationAndUndo() {
+        checkFullField("draft", "原文甲")
+        checkFullField("draft", "  原文甲\n\t")
+    }
+
+    @Test fun askAiFillKeepsExactWhitespaceForVerificationAndUndo() {
+        checkFullField("fill", "原文甲")
+        checkFullField("fill", "  原文甲\n\t")
+    }
+
+    @Test fun askAiClearKeepsExactWhitespaceForVerificationAndUndo() {
+        checkFullField("clear", "原文甲")
+        checkFullField("clear", "  原文甲\n\t")
+    }
+
+    @Test fun askAiRefusesWhitespaceChangeAfterInference() {
+        checkFullField("fill", "  原文甲\n\t", changeWhitespace = true)
+        checkFullField("clear", "  原文甲\n\t", changeWhitespace = true)
+    }
 
     @Test fun privateWriteFailureDoesNotExposeRecoveryTextOrCreateUndo() {
         val host = FullSimulatedImeHost(initialState = ImeUiState(isIncognitoMode = true))

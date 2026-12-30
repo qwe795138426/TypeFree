@@ -135,7 +135,7 @@ class VoiceController(
         onResetComposing()
         val stateSnap = host.stateFlow.value
         val isPassword = ImeLogic.isPasswordEditorInputType(stateSnap.currentInputType)
-        val editorDraft = if (isPassword) "" else host.readFullEditorTextSafely().trim()
+        val editorDraft = if (isPassword) "" else host.readFullEditorTextSafely()
         val isSocialPkg = com.typefree.ime.ime.panels.HelpWriteChipFilter.isSocialContentPackage(stateSnap.targetPackage)
         val defaultPreset = if (isSocialPkg && editorDraft.isBlank()) {
             com.typefree.ime.ime.panels.HelpWriteChipFilter.creativeGenres.firstOrNull { it.id == "genre_seed_note" }
@@ -1807,8 +1807,9 @@ class VoiceController(
             val settings = host.repository.settings.value
             val snapshot = host.stateFlow.value
             val isPassword = ImeLogic.isPasswordEditorInputType(snapshot.currentInputType)
-            val currentDraft = if (isPassword) "" else host.readFullEditorTextSafely().trim().ifBlank { snapshot.currentEditorText.trim() }
-            if (currentDraft.isBlank()) return@launch
+            val originalDraft = if (isPassword) "" else host.readFullEditorTextSafely().ifEmpty { snapshot.currentEditorText }
+            val currentDraft = originalDraft.trim()
+            if (currentDraft.isEmpty()) return@launch
 
             val targetPkg = snapshot.targetPackage
             val targetAppName = snapshot.targetAppName
@@ -1847,7 +1848,7 @@ class VoiceController(
                         settings = settings
                     )
                     val finalOutput = exec.finalOutput
-                    if (!replaceFullEditorTextSafely(finalOutput = finalOutput, originalText = currentDraft)) return@launch
+                    if (!replaceFullEditorTextSafely(finalOutput = finalOutput, originalText = originalDraft)) return@launch
                     host.stateFlow.update {
                         it.copy(
                             voicePhase = VoicePhase.SuccessToast(
@@ -1908,12 +1909,13 @@ class VoiceController(
                 .ifBlank { stateSnap.rawSelectedText.trim() }
         }
         val fromSelection = selectedText.isNotBlank()
+        // Keep the exact field on the card for subsequent verification and undo, including retries.
         val queryText = if (fromSelection) {
             selectedText
         } else if (isPassword) {
             ""
         } else {
-            host.readFullEditorTextSafely().trim().ifBlank { stateSnap.currentEditorText.trim() }
+            host.readFullEditorTextSafely().ifEmpty { stateSnap.currentEditorText }
         }
         if (queryText.isBlank()) return
 
@@ -1943,7 +1945,7 @@ class VoiceController(
             val snapshot = host.stateFlow.value
             val result = host.aiEngine.runAskAiCardQuery(
                 settings = settings,
-                query = query,
+                query = query.trim(),
                 targetAppName = snapshot.targetAppName
             )
             result.fold(

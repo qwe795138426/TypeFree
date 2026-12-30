@@ -59,9 +59,16 @@ class InputConnectionEditorBridge(
     override fun getTextAfterCursor(n: Int): CharSequence? =
         runCatching { connectionProvider()?.getTextAfterCursor(n, 0) }.getOrNull()
 
-    override fun replaceSelectedDraft(start: Int, raw: String, replacement: String): Boolean = runCatching {
+    override fun replaceSelectedDraft(start: Int, raw: String, replacement: String): Boolean =
+        withTemporarySelection(start, start + raw.length, { it.getSelectedText(0)?.toString() == raw }) { ic ->
+            ic.commitText(replacement, 1) && ic === connectionProvider() &&
+                ic.getSelectedText(0)?.toString() != raw && ic === connectionProvider()
+        }
+
+    internal fun withTemporarySelection(
+        start: Int, end: Int, verify: (InputConnection) -> Boolean, write: (InputConnection) -> Boolean
+    ): Boolean = runCatching {
         val ic = connectionProvider() ?: return false
-        val end = start + raw.length
         // The provider also checks the recording generation. Recheck it after each IPC.
         fun stillAt(from: Int, to: Int): Boolean {
             if (ic !== connectionProvider()) return false
@@ -74,7 +81,7 @@ class InputConnectionEditorBridge(
             }
             if (ic !== connectionProvider()) return false
             // Older editors: only use coordinates, never extract the document as a draft.
-            val pos = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = raw.length + 2 }, 0)
+            val pos = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = end - start + 2 }, 0)
                 ?: return false
             return pos.startOffset in 0..from && pos.selectionStart == from - pos.startOffset &&
                 pos.selectionEnd == to - pos.startOffset && ic === connectionProvider()
@@ -83,9 +90,8 @@ class InputConnectionEditorBridge(
         var committed = false
         try {
             if (!ic.setSelection(start, end) || ic !== connectionProvider()) return false
-            if (ic.getSelectedText(0)?.toString() != raw || !stillAt(start, end)) return false
-            committed = ic.commitText(replacement, 1) && ic === connectionProvider() &&
-                ic.getSelectedText(0)?.toString() != raw && ic === connectionProvider()
+            if (!verify(ic) || !stillAt(start, end)) return false
+            committed = write(ic)
             committed
         } finally {
             // A failed read or commit must not leave the next keystroke replacing the draft.

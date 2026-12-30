@@ -1,30 +1,47 @@
 package com.typefree.ime.ime
 
+import com.typefree.ime.v350.V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import org.junit.Assert.*
 import org.junit.Test
 
 class ContinuousDictationTest {
-    internal class FakeEditor(var text: String = "前缀🙂", var cursor: Int = text.length) : CorrectionEditor {
-        var start = cursor
+    internal class FakeEditor(text: String = "前缀🙂", cursor: Int = text.length) : CorrectionEditor {
+        val ic = SimulatedEditorInputConnection(text).apply { setSelection(cursor, cursor) }
+        var text: String
+            get() = ic.currentText()
+            set(value) { ic.textBuffer = StringBuilder(value) }
+        var cursor: Int
+            get() = ic.cursorEnd
+            set(value) { ic.cursorEnd = value }
+        var start: Int
+            get() = ic.cursorStart
+            set(value) { ic.cursorStart = value }
         var active = true
         var ignoreSelection = false
+        var onVerify: () -> Unit = {}
         var rejectCommit = false
+        var failSelectionRead = false
+        var acknowledgeWithoutWriting = false
         var commits = 0
-        override fun matches(target: CorrectionTarget): Boolean = active && cursor == target.end &&
+        override fun matches(target: CorrectionTarget): Boolean = active && !(target.selected && failSelectionRead) && cursor == target.end &&
             start == (if (target.selected) target.start else cursor) && text.substring(target.start, cursor) == target.text
-        override fun select(start: Int, end: Int): Boolean {
-            if (!ignoreSelection) { this.start = start; cursor = end }
-            return true
+        override fun withTemporarySelection(target: CorrectionTarget, write: () -> Boolean): Boolean {
+            val original = cursor
+            return InputConnectionEditorBridge { ic.takeIf { active } }.withTemporarySelection(
+                target.start, target.end, {
+                    if (ignoreSelection) ic.setSelection(original, original)
+                    onVerify()
+                    matches(target.copy(selected = true))
+                }
+            ) { write() }
         }
         override fun commit(text: String): Boolean {
             commits++
-            if (rejectCommit) return false
-            this.text = this.text.replaceRange(start, cursor, text)
-            cursor = start + text.length
-            start = cursor
-            return true
+            if (acknowledgeWithoutWriting) return true
+            ic.rejectWrite = rejectCommit
+            return ic.commitText(text, 1)
         }
     }
 
@@ -113,6 +130,39 @@ class ContinuousDictationTest {
             assertFalse(turn.say(e, "把两点改成三点"))
             assertEquals(before, e.text)
             assertEquals(if (failure == 4) 2 else 1, e.commits)
+        }
+    }
+
+    @Test fun failedTemporarySelectionDoesNotMoveAUserSelectionOrRetiredEditor() = runBlocking {
+        for (move in listOf(true, false)) {
+            val e = FakeEditor("两点后", 2)
+            val turn = DictationTurn(CorrectionTarget(2, ""))
+            assertTrue(turn.say(e, "两点"))
+            e.onVerify = { if (move) e.ic.setSelection(0, 2) else e.active = false }
+            assertFalse(turn.say(e, "把两点改成三点"))
+            assertEquals(if (move) 0 to 2 else 2 to 4, e.start to e.cursor)
+            assertEquals("两点两点后", e.text)
+        }
+        val e = FakeEditor("前两点后", 3)
+        e.start = 1
+        e.rejectCommit = true
+        assertFalse(DictationTurn(CorrectionTarget(1, "两点", true)).say(e, "把两点改成三点"))
+        assertEquals(1 to 3, e.start to e.cursor)
+    }
+
+    @Test fun temporarySelectionIsReleasedAfterRejectedCommitOrUnreadableSelection() = runBlocking {
+        for (failure in listOf("refusal", "verification", "missing echo")) {
+            val e = FakeEditor("前后", 1)
+            val turn = DictationTurn(CorrectionTarget(e.cursor, ""))
+            assertTrue(turn.say(e, "两点"))
+            e.rejectCommit = failure == "refusal"
+            e.failSelectionRead = failure == "verification"
+            e.acknowledgeWithoutWriting = failure == "missing echo"
+            assertFalse(turn.say(e, "把两点改成三点"))
+            assertEquals(3 to 3, e.start to e.cursor)
+            e.ic.rejectWrite = false
+            assertTrue(e.ic.commitText("字", 1))
+            assertEquals("前两点字后", e.text)
         }
     }
 

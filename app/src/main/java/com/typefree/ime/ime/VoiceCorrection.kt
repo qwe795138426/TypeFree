@@ -177,6 +177,6 @@ internal data class WritingIntent(val replace: Boolean) {
 
 internal interface CorrectionEditor {
     fun matches(target: CorrectionTarget): Boolean
-    fun select(start: Int, end: Int): Boolean
+    fun withTemporarySelection(target: CorrectionTarget, write: () -> Boolean): Boolean
     fun commit(text: String): Boolean
 }

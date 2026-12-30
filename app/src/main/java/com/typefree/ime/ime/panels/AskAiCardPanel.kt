@@ -52,7 +52,7 @@ fun AskAiCardPanel(
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
     val s = LocalKeyboardMetrics.current.elementScale
-    val query = uiState.askAiQuery
+    val query = uiState.askAiQuery.trim()
     val answer = uiState.askAiAnswer
     val isLoading = uiState.isAskAiLoading
     val errorMessage = uiState.askAiErrorMessage

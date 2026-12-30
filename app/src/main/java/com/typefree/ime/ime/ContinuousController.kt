@@ -80,7 +80,14 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
             snapshot(if (target.selected) 0 else target.text.length) == target
         }.getOrDefault(false)
 
-        override fun select(start: Int, end: Int) = safe() && connection?.setSelection(start, end) == true
+        override fun withTemporarySelection(target: CorrectionTarget, write: () -> Boolean): Boolean {
+            val owner = turn ?: return false
+            val bridge = InputConnectionEditorBridge { connection?.takeIf { turn === owner && safe() } }
+            return bridge.withTemporarySelection(target.start, target.end, { matches(target.copy(selected = true)) }) {
+                write() && turn === owner && connection === it && safe()
+            }
+        }
+
         override fun commit(text: String): Boolean {
             if (!safe()) return false
             host.invalidateUndoForContinuousInput()

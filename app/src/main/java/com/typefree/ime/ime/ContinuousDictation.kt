@@ -170,13 +170,11 @@ internal class DictationTurn(initial: CorrectionTarget) {
         val join = if (proposal.append && fromSpeech) SegmentJoin.between(scope.text, proposal.text) else ""
         val next = proposal.copy(text = join + proposal.text, undo = proposal.undo?.let { if (it.isEmpty()) it else join + it })
         if (next.text.length > CORRECTION_LIMIT || (next.undo?.length ?: 0) > CORRECTION_LIMIT) return false
-        if (!proposal.append && !scope.selected) {
-            if (scope.text.isEmpty() || !editor.select(scope.start, scope.end)) return false
-            if (!editor.matches(scope.copy(selected = true))) return false
-        }
-        if (!editor.commit(next.text)) return false
         val after = CorrectionTarget(start, next.text)
-        if (!editor.matches(after)) return false
+        fun write() = editor.commit(next.text) && editor.matches(after)
+        if (!proposal.append && !scope.selected) {
+            if (scope.text.isEmpty() || !editor.withTemporarySelection(scope, ::write)) return false
+        } else if (!write()) return false
         if (proposal.wholeSession) prefix = ""
         if (proposal.append) {
             if (fromSpeech && !truncated) prefix += target.text

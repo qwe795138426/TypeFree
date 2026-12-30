@@ -3191,7 +3191,8 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
             val before = ic.getTextBeforeCursor(1000, 0)?.toString().orEmpty()
             val sel = ic.getSelectedText(0)?.toString().orEmpty()
             val after = ic.getTextAfterCursor(1000, 0)?.toString().orEmpty()
-            (before + sel + after).trim()
+            // Keep the exact snapshot for help-write verification; prompts and previews trim separately.
+            before + sel + after
         } catch (_: Exception) {
             ""
         }
