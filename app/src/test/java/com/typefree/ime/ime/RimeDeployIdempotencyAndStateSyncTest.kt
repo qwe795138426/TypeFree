@@ -22,6 +22,111 @@ import java.util.zip.ZipOutputStream
 
 class RimeDeployIdempotencyAndStateSyncTest {
 
+    private fun withMigrationDirs(test: (File, File) -> Unit) {
+        val root = Files.createTempDirectory("rime-migration").toFile()
+        try {
+            test(root.resolve("shared").apply { mkdirs() }, root.resolve("user").apply { mkdirs() })
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cleanT9DeployAndRepairKeepBuiltInGrammarSeparate() = withMigrationDirs { shared, user ->
+        val dm = RimeDataManager(shared, user, TrackingStubRimeClient())
+        val source = checkNotNull(resolveMainRimeAssetsDir())
+        val gram = shared.resolve("typefree-zh-hans-lt.gram")
+        val marker = shared.resolve(RimeDataManager.BUILTIN_ASSETS_VERSION_FILENAME)
+        val table = shared.resolve("cn_dicts/t9_base.dict.yaml")
+        fun deploy() {
+            assertTrue(dm.deployDefaultSync(InputScheme.RIME_T9_PINYIN) is RimeDeploymentState.Ready)
+            assertEquals("4.1.1-t9-ice1", marker.readText())
+            for (name in listOf("t9.schema.yaml", "t9_ice.dict.yaml", "cn_dicts/t9_base.dict.yaml", gram.name)) {
+                assertEquals(name, RimeDataManager.computeFileSha256(source.resolve(name)),
+                    RimeDataManager.computeFileSha256(shared.resolve(name)))
+            }
+            assertEquals(null, dm.installedGrammarModelId())
+        }
+        deploy()
+        val stamp = 1_600_000_000_000L
+        listOf(marker, table, gram).forEach { assertTrue(it.setLastModified(stamp)) }
+        deploy()
+        listOf(marker, table, gram).forEach { assertEquals(stamp, it.lastModified()) }
+        table.writeText("")
+        assertTrue(gram.delete())
+        deploy()
+        shared.resolve("personal.gram").writeText("synthetic")
+        assertEquals("personal", dm.installedGrammarModelId())
+        dm.removeGrammarModelSync()
+        assertTrue(gram.isFile)
+        deploy()
+    }
+
+    @Test
+    fun r6UpgradePreservesOverridesImportsAndUserDb() = withMigrationDirs { shared, user ->
+        val marker = shared.resolve(RimeDataManager.BUILTIN_ASSETS_VERSION_FILENAME)
+        marker.writeText("4.0.9-prism5")
+        val files = listOf("cn_dicts/base.dict.yaml", "cn_dicts/user_test.dict.yaml", "t9.schema.yaml",
+            "local.schema.yaml", "default.custom.yaml", "rime_ice.custom.yaml", "personal.gram",
+            "cn_dicts/8105.dict.yaml", "build/local.table.bin").map { shared.resolve(it) } +
+            listOf("t9.custom.yaml", "rime_ice.userdb/CURRENT", "build/local.prism.bin").map { user.resolve(it) }
+        files.forEach { it.parentFile.mkdirs(); it.writeText("synthetic") }
+        java.io.RandomAccessFile(files.first(), "rw").use { it.setLength(3_000_000L) }
+        val before = files.associateWith { RimeDataManager.computeFileSha256(it) }
+        val cache = user.resolve("build/t9.prism.bin").apply { writeText("stale") }
+        repeat(2) {
+            val dm = RimeDataManager(shared, user, TrackingStubRimeClient())
+            assertTrue(dm.deployDefaultSync() is RimeDeploymentState.Ready)
+            assertEquals("personal", dm.installedGrammarModelId())
+            assertTrue(shared.resolve("rime_ice.dict.yaml").readText().contains("cn_dicts/user_test"))
+            assertFalse(cache.exists())
+            assertEquals(before, files.associateWith { RimeDataManager.computeFileSha256(it) })
+            assertEquals(RimeDataManager.BUILTIN_ASSETS_VERSION, marker.readText())
+        }
+    }
+
+    @Test
+    fun requiredAssetFailureDoesNotPublishOrAdvanceAndRetryWorks() = withMigrationDirs { shared, user ->
+        val marker = shared.resolve(RimeDataManager.BUILTIN_ASSETS_VERSION_FILENAME)
+        marker.writeText("4.0.9-prism5")
+        val blocker = shared.resolve("typefree-zh-hans-lt.gram").apply { mkdir() }
+        val base = shared.resolve("cn_dicts/base.dict.yaml").apply { parentFile.mkdirs(); writeText("mine") }
+        shared.resolve(RimeDataManager.FULL_DICT_MARKER_FILENAME).writeText("synthetic")
+        val client = TrackingStubRimeClient()
+        val dm = RimeDataManager(shared, user, client)
+        assertTrue(dm.deployDefaultSync() is RimeDeploymentState.Error)
+        assertEquals(0, client.deployCalls)
+        assertEquals("4.0.9-prism5", marker.readText())
+        assertFalse(shared.resolve("t9_ice.dict.yaml").exists())
+        assertFalse(shared.walk().any { it.name.endsWith(".tmp") })
+        assertTrue(blocker.delete())
+        assertTrue(dm.deployDefaultSync() is RimeDeploymentState.Ready)
+        assertEquals("mine", base.readText())
+        assertTrue(dm.hasFullRimeIceDictionary())
+        assertTrue(blocker.length() > 0L)
+        assertEquals(RimeDataManager.BUILTIN_ASSETS_VERSION, marker.readText())
+    }
+
+    @Test
+    fun t9FastSelectRequiresItsOwnTableAndRetriesRejectedDeploy() = withMigrationDirs { shared, user ->
+        val client = TrackingStubRimeClient(isNativeLoaded = true)
+        val dm = RimeDataManager(shared, user, client)
+        fun deploy() = dm.deployDefaultSync(InputScheme.RIME_T9_PINYIN)
+        assertTrue(deploy() is RimeDeploymentState.Ready)
+        val build = user.resolve("build").apply { mkdirs() }
+        for (file in listOf("default.yaml", "t9.schema.yaml", "t9.prism.bin", "rime_ice.table.bin")) {
+            build.resolve(file).writeText("compiled")
+        }
+        client.rejectNext = true
+        assertTrue(deploy() is RimeDeploymentState.Error)
+        assertTrue(deploy() is RimeDeploymentState.Ready)
+        assertEquals(3, client.deployCalls)
+        build.resolve("t9_ice.table.bin").writeText("compiled")
+        assertTrue(deploy() is RimeDeploymentState.Ready)
+        assertEquals(3, client.deployCalls)
+        assertEquals(1, client.selectCalls)
+    }
+
     private class TrackingStubRimeClient(
         override val isNativeLoaded: Boolean = false
     ) : RimeSessionClient {
