@@ -88,8 +88,12 @@ class V350HelpWriteAndAskAiLoopTest {
 
         override fun getCursorCapsMode(reqModes: Int): Int = 0
 
-        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText {
+        var unavailable = false
+        var partial = false
+        override fun getExtractedText(request: ExtractedTextRequest?, flags: Int): ExtractedText? {
+            if (unavailable) return null
             val et = ExtractedText()
+            et.partialStartOffset = if (partial) 0 else -1
             et.text = textBuffer.toString()
             et.selectionStart = cursorStart
             et.selectionEnd = cursorEnd
@@ -583,6 +587,68 @@ class V350HelpWriteAndAskAiLoopTest {
     // =========================================================================
     // 5. 帮写有草稿态：免开口芯片与按住说话成稿的原地替换闭环
     // =========================================================================
+
+    @Test
+    fun sameAppIdenticalEditorsRejectDelayedFinalOnEitherSideOfNewFinal() {
+        for (lateFirst in listOf(true, false)) {
+            val first = SimulatedEditorInputConnection("通知：")
+            val second = SimulatedEditorInputConnection("通知：")
+            val host = FullSimulatedImeHost(mockConnection = first)
+            val controller = VoiceController(host, { error("fake ASR") }, {}, {})
+            fun stoppedRecording(text: String): () -> Unit {
+                val owner = controller.beginRecordingGeneration()
+                return {
+                    if (controller.claimRecordingFinal(owner)) {
+                        controller.commitPipelineOutput(text, "", 1L)
+                    }
+                }
+            }
+            try {
+                controller.onEditorTargetChanged("example.app", 0, false)
+                val deliverA = stoppedRecording("旧结果")
+                host.mockConnection = second
+                controller.onInputBindingChanged()
+                controller.onEditorTargetChanged("example.app", 0, true)
+                val deliverB = stoppedRecording("明天开会")
+                if (lateFirst) deliverA()
+                deliverB()
+                if (!lateFirst) deliverA()
+                deliverB()
+                assertEquals("通知：", first.currentText())
+                assertEquals("通知：明天开会", second.currentText())
+                assertEquals(1, second.actionsHistory.count { it.startsWith("commitText") })
+                val reused = stoppedRecording("旧代理")
+                controller.onInputBindingChanged() // same InputConnection proxy, new binding
+                reused()
+                val swapped = stoppedRecording("迟到")
+                host.mockConnection = first // no lifecycle notification yet
+                swapped()
+                assertEquals("通知：", first.currentText())
+                host.mockConnection = second
+                stoppedRecording("明天开会")()
+                assertEquals("通知：明天开会明天开会", second.currentText())
+            } finally { host.dispose() }
+        }
+    }
+
+    @Test
+    fun absentPartialOrStaleExtractionNeverTriggersWholeEditorReplacement() {
+        val editor = SimulatedEditorInputConnection("原文")
+        val host = FullSimulatedImeHost(mockConnection = editor)
+        val controller = VoiceController(host, { error("fake ASR") }, {}, {})
+        try {
+            editor.unavailable = true
+            assertFalse(controller.replaceFullEditorTextSafely("替代", "原文"))
+            editor.unavailable = false
+            editor.partial = true
+            assertFalse(controller.replaceFullEditorTextSafely("替代", "原文"))
+            editor.partial = false
+            assertFalse(controller.replaceFullEditorTextSafely("替代", "旧稿"))
+            assertEquals("原文", editor.currentText())
+            assertTrue(host.undoSnapshots.isEmpty())
+            assertTrue(editor.actionsHistory.none { it.startsWith("delete") || it.startsWith("commitText") })
+        } finally { host.dispose() }
+    }
 
     @Test
     fun helpMeWrite_withDraft_replacesEditorTextInPlace_andSupportsUndo() {

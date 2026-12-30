@@ -379,6 +379,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
 
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         continuous.reset()
+        voiceController.onInputBindingChanged()
         super.onStartInput(attribute, restarting)
         val incomingPkg = attribute?.packageName.orEmpty()
         val incomingFieldId = attribute?.fieldId ?: 0
@@ -538,6 +539,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
 
     override fun onFinishInputView(finishingInput: Boolean) {
         continuous.reset()
+        voiceController.onInputBindingChanged()
         val wasInlineResize = _imeState.value.isInlineResizeActive
         ImeDiagnosticLogger.record(
             category = "IME_LIFECYCLE",
@@ -582,6 +584,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
 
     override fun onFinishInput() {
         continuous.reset()
+        voiceController.onInputBindingChanged()
         inlineAutofillController.onFinishInputSession()
         typingController.dismissT9QuickPunctuation()
         super.onFinishInput()
