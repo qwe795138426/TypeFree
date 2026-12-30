@@ -144,7 +144,8 @@ internal class ContinuousController(private val host: TypeFreeInputMethodService
         }
         display(ContinuousUi(current.status, preview = current.pending?.text))
         val consumer = launch {
-            consumeUtterances(segments, recognize = { pcm ->
+            // Each file starts an independent recognition request, even for WebSocket providers.
+            consumeUtterances(segments, delivery = FinalDelivery.INDEPENDENT, recognize = { pcm ->
                 check(editor.matches(current.target) && settings == config)
                 if (!stop.isCompleted) display(ContinuousUi("转写中，仍可继续说话", preview = current.pending?.text))
                 withTimeoutOrNull(30_000) {

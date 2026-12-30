@@ -47,18 +47,33 @@ internal class PauseSegmenter(private val threshold: Double) {
     }
 }
 
+/** Selected by the transport, never inferred from repeated words. Each consumer owns a
+ * new recording generation. A cumulative stream may extend, not revise, published finals. */
+internal enum class FinalDelivery { INDEPENDENT, CUMULATIVE }
+
 /** A single consumer owns both recognition and editing. Even a non-cooperative recognizer
  * returning after cancellation cannot publish its late result. */
 internal suspend fun consumeUtterances(
     segments: ReceiveChannel<ByteArray>,
     recognize: suspend (ByteArray) -> String,
+    delivery: FinalDelivery = FinalDelivery.INDEPENDENT,
     publish: suspend (String) -> Unit
 ) {
+    var published = ""
     for (pcm in segments) {
         currentCoroutineContext().ensureActive()
         val final = recognize(pcm)
         currentCoroutineContext().ensureActive()
-        publish(final)
+        if (delivery == FinalDelivery.INDEPENDENT) {
+            publish(final)
+        } else {
+            check(final.startsWith(published)) { "Provider revised an already published final" }
+            val suffix = final.substring(published.length)
+            if (suffix.isNotBlank()) {
+                publish(suffix)
+                published = final
+            }
+        }
     }
 }
 
