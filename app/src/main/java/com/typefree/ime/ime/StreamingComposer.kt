@@ -1,5 +1,7 @@
 package com.typefree.ime.ime
 
+import android.os.Build
+import android.view.inputmethod.ExtractedTextRequest
 import android.view.inputmethod.InputConnection
 import com.typefree.core.offline.AsrRoute
 import com.typefree.core.offline.RoutePlan
@@ -60,16 +62,35 @@ class InputConnectionEditorBridge(
     override fun replaceSelectedDraft(start: Int, raw: String, replacement: String): Boolean = runCatching {
         val ic = connectionProvider() ?: return false
         val end = start + raw.length
-        if (!ic.setSelection(start, end)) return false
-        // One text mutation, not delete + insert. A batch edit alone is not a transaction.
-        if (ic !== connectionProvider() || ic.getSelectedText(0)?.toString() != raw || ic !== connectionProvider()) return false
-        val accepted = ic.commitText(replacement, 1)
-        if (ic !== connectionProvider()) return false
-        if (ic.getSelectedText(0)?.toString() == raw) {
-            ic.setSelection(end, end)
-            return false
+        // The provider also checks the recording generation. Recheck it after each IPC.
+        fun stillAt(from: Int, to: Int): Boolean {
+            if (ic !== connectionProvider()) return false
+            if (Build.VERSION.SDK_INT >= 31) {
+                val window = runCatching { ic.getSurroundingText(0, 0, 0) }.getOrNull()
+                if (window != null && window.offset >= 0) {
+                    return window.offset <= from && window.selectionStart == from - window.offset &&
+                        window.selectionEnd == to - window.offset && ic === connectionProvider()
+                }
+            }
+            if (ic !== connectionProvider()) return false
+            // Older editors: only use coordinates, never extract the document as a draft.
+            val pos = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = raw.length + 2 }, 0)
+                ?: return false
+            return pos.startOffset in 0..from && pos.selectionStart == from - pos.startOffset &&
+                pos.selectionEnd == to - pos.startOffset && ic === connectionProvider()
         }
-        accepted
+        if (!stillAt(end, end)) return false
+        var committed = false
+        try {
+            if (!ic.setSelection(start, end) || ic !== connectionProvider()) return false
+            if (ic.getSelectedText(0)?.toString() != raw || !stillAt(start, end)) return false
+            committed = ic.commitText(replacement, 1) && ic === connectionProvider() &&
+                ic.getSelectedText(0)?.toString() != raw && ic === connectionProvider()
+            committed
+        } finally {
+            // A failed read or commit must not leave the next keystroke replacing the draft.
+            if (!committed && stillAt(start, end)) ic.setSelection(end, end)
+        }
     }.getOrDefault(false)
 
     override fun getTextBeforeCursor(n: Int, flags: Int): CharSequence? =

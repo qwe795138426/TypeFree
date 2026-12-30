@@ -83,7 +83,9 @@ class V350HelpWriteAndAskAiLoopTest {
             return textBuffer.substring(cursorEnd, end)
         }
 
-        override fun getSelectedText(flags: Int): CharSequence {
+        var selectionRead: (() -> CharSequence?)? = null
+        override fun getSelectedText(flags: Int): CharSequence? {
+            selectionRead?.let { return it() }
             return if (cursorStart != cursorEnd) {
                 val s = cursorStart.coerceAtMost(cursorEnd)
                 val e = cursorStart.coerceAtLeast(cursorEnd)
@@ -615,6 +617,55 @@ class V350HelpWriteAndAskAiLoopTest {
             assertFalse(sample.exists())
             assertTrue(host.undoSnapshots.isEmpty())
         } finally { sample.delete(); host.dispose() }
+    }
+
+    @Test fun failedSelectionReadLeavesTheNextKeystrokeAfterTheDraft() {
+        for (throws in listOf(false, true)) {
+            val editor = SimulatedEditorInputConnection("前原稿后")
+            editor.setSelection(3, 3)
+            editor.selectionRead = { if (throws) error("host read failed") else null }
+            val bridge = InputConnectionEditorBridge { editor }
+            assertFalse(bridge.replaceSelectedDraft(1, "原稿", "润色稿"))
+            assertTrue(editor.actionsHistory.contains("setSelection(1, 3)"))
+            assertEquals("前原稿后", editor.currentText())
+            editor.commitText("字", 1)
+            assertEquals("前原稿字后", editor.currentText())
+        }
+    }
+
+    @Test fun noTemporarySelectionWithoutConfirmedOriginalCaret() {
+        val editor = SimulatedEditorInputConnection("前原稿后")
+        val bridge = InputConnectionEditorBridge { editor }
+        editor.setSelection(0, 1)
+        assertFalse(bridge.replaceSelectedDraft(1, "原稿", "润色稿"))
+        assertEquals(0 to 1, editor.cursorStart to editor.cursorEnd)
+        editor.setSelection(3, 3)
+        editor.unavailable = true
+        assertFalse(bridge.replaceSelectedDraft(1, "原稿", "润色稿"))
+        assertFalse(editor.actionsHistory.contains("setSelection(1, 3)"))
+    }
+
+    @Test fun failedReadDoesNotMoveAnotherSelectionOrAnotherBinding() {
+        for (change in listOf("selection", "rebind", "retire")) {
+            val editor = SimulatedEditorInputConnection("前原稿后原稿")
+            val next = SimulatedEditorInputConnection(editor.currentText())
+            editor.setSelection(3, 3)
+            next.setSelection(1, 3)
+            next.actionsHistory.clear()
+            var bound: InputConnection? = editor
+            editor.selectionRead = {
+                when (change) {
+                    "selection" -> editor.setSelection(4, 6) // identical words, different range
+                    "rebind" -> bound = next
+                    "retire" -> bound = null // production provider rejects a retired owner
+                }
+                null
+            }
+            assertFalse(InputConnectionEditorBridge { bound }.replaceSelectedDraft(1, "原稿", "润色稿"))
+            assertEquals(if (change == "selection") 4 to 6 else 1 to 3, editor.cursorStart to editor.cursorEnd)
+            assertTrue(next.actionsHistory.isEmpty())
+            assertEquals("前原稿后原稿", editor.currentText())
+        }
     }
 
     @Test fun selectedReplacementUsesOneMutationAndReportsOnlyVerifiedOriginals() {
