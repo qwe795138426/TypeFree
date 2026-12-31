@@ -9,6 +9,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class UnifiedSpeech {
     private var undo: VoicePatch? = null
     private var speech: VoicePatch? = null
+    // Absolute within the verified window. A sentence request may not cross an ASR
+    // final merely because the preceding turn lacked Chinese punctuation.
+    private var lastTurnStart: Int? = null
     private var clarification: VoiceResult.Hold? = null
     // Retain no content when focus changes, just enough to reject a late answer.
     private var expiredAnswer = false
@@ -20,6 +23,13 @@ internal class UnifiedSpeech {
 
     fun recorded(p: VoicePatch, spoken: Boolean, undoText: String? = null) {
         val previous = speech
+        lastTurnStart = if (spoken) p.at else lastTurnStart?.let { start ->
+            when {
+                p.at >= start -> start
+                p.end <= start -> start + p.value.length - p.old.length
+                else -> null // a cross-turn rewrite destroyed the boundary
+            }
+        }
         undo = if (p.before.selectionOnly) null else p.inverse().copy(value = undoText ?: p.old)
         speech = when {
             !spoken && previous != null && previous.after == p.before && p.at >= previous.at &&
@@ -35,7 +45,7 @@ internal class UnifiedSpeech {
     }
 
     fun undoFor(doc: VoiceDocument?) = undo?.takeIf { it.before == doc }
-    fun forget() { undo = null; speech = null; cancelChoice() }
+    fun forget() { undo = null; speech = null; lastTurnStart = null; cancelChoice() }
 
     suspend fun route(
         raw: String, normal: String, doc: VoiceDocument?,
@@ -70,23 +80,34 @@ internal class UnifiedSpeech {
                 } else choices.getOrNull(n - 1)
             } ?: return retry("请说第几处，共 " + choices.size + " 处")
             if (chosen.old == chosen.value) return hold("原文已是这个内容")
-            return VoiceResult.Edit(chosen)
+            return VoiceResult.Edit(chosen, spokenUndo = pending.draft.takeIf { pending.mixedSpeech })
         }
+        BoundarySpeech.resolve(raw, doc)?.let {
+            if (it is VoiceResult.Hold && it.choices.isNotEmpty()) clarification = it
+            return it
+        }
+        // Resolve a deictic writing request before literal “把 X 改成 Y” or the text-only
+        // classifier. The classifier never sees a selection and cannot identify this source.
+        val target = transform.matchEntire(line)?.groupValues?.get(1)
         val writing = WritingIntent.request(raw)
-        if (writing == null) {
+        val selectionBrief = target != null || standaloneTransform.matches(line)
+        val compose = selectionBrief || writing?.replace == true
+        if (doc?.selected == true && (selectionBrief || selectionRequest.containsMatchIn(line))) {
+            val selected = doc.text.substring(doc.start, doc.end)
+            if (selected.isBlank() || selected.length > CORRECTION_LIMIT) return VoiceResult.Hold("请重新选中较短的正文", "")
+            val instruction = if (compose) "$raw\n只根据选中正文成稿，保留时间和事实，不编造信息，只输出成稿。" else raw
+            val result = safely { withTimeoutOrNull(30_000) { rewrite(selected, instruction) } }?.trim().orEmpty()
+            if (!usable(result, raw, instruction, selected))
+                return VoiceResult.Hold("未生成改稿，请核对选区和 AI 设置后重试", "")
+            if (result.length > CORRECTION_LIMIT) return VoiceResult.Hold("成稿较长，核对后可复制替换原文", result)
+            if (compose && numbers(selected) != numbers(result)) return VoiceResult.Hold("草稿数字有变化，请核对", result)
+            return VoiceResult.Edit(VoicePatch(doc, doc.start, selected, result), generated = true)
+        }
+        if (target?.startsWith("选") == true) return VoiceResult.Hold("请重新选中正文后再说", "")
+        if (!compose && writing == null) {
             DocumentSpeech.resolve(raw, doc)?.let {
                 if (it is VoiceResult.Hold && it.choices.isNotEmpty()) clarification = it
                 return it
-            }
-            if (doc?.selected == true && selectionRequest.containsMatchIn(line)) {
-                val selected = doc.text.substring(doc.start, doc.end)
-                if (selected.length > CORRECTION_LIMIT) return hold("请缩小选区再改写")
-                val result = safely { withTimeoutOrNull(30_000) { rewrite(selected, raw) } }?.trim()
-                if (result.isNullOrBlank() || result == selected || result.length > CORRECTION_LIMIT ||
-                    !CorrectionGrammar.validUtf16(result) || result.startsWith('{') || result.startsWith('[')) {
-                    return hold("暂时无法改写，选区未动")
-                }
-                return VoiceResult.Edit(VoicePatch(doc, doc.start, selected, result))
             }
             // A pause before a self-correction need not contain a filler like “啊”.
             val corrected = raw.replace(Regex("([，,。])(?=把[^，。]{1,32}(?:改为|改成|换成))"), "$1更正，")
@@ -102,21 +123,32 @@ internal class UnifiedSpeech {
             }
         }
         val query = VoiceIntentQuery(raw, prior != null, undoFor(doc) != null)
-        val intent = if (writing == null && hints.containsMatchIn(line)) {
+        val intent = if (!compose && writing == null && hints.containsMatchIn(line)) {
             val plan = safely { withTimeoutOrNull(15_000) { classify(query) } }
             plan?.let { VoiceSemantics.decide(query, it, Revision(prior?.value.orEmpty(), undoFor(doc)?.value)) }
         } else null
-        if (writing != null || intent is VoiceDecision.Write) {
-            val usePrior = writing?.replace ?: (intent as VoiceDecision.Write).session
-            if (usePrior && prior == null) return hold("没有可核对的前段口述，请连同素材一起说")
-            val prompt = if (usePrior) "此前口述：" + prior!!.value + "\n要求：" + raw else raw
+        if (compose || writing != null || intent is VoiceDecision.Write) {
+            val usePrior = compose || (intent as? VoiceDecision.Write)?.session == true
+            val scope = when {
+                !usePrior -> WritingIntent.NEW
+                target?.contains('句') == true -> WritingIntent.SENTENCE
+                target?.contains('段') == true -> WritingIntent.LAST_TURN
+                else -> writing ?: WritingIntent.SESSION
+            }
+            val source = when (scope) {
+                WritingIntent.NEW -> null
+                WritingIntent.SENTENCE -> lastTurn(doc, sentenceOnly = true)
+                WritingIntent.LAST_TURN -> lastTurn(doc, sentenceOnly = false)
+                WritingIntent.SESSION -> prior?.inverse()
+            }
+            if (usePrior && source == null) return VoiceResult.Hold("请选中正文，或连同素材一起说", "")
+            val prompt = if (source != null) "此前口述：" + source.old + "\n要求：" + raw else raw
             val draft = safely { withTimeoutOrNull(30_000) { generate(prompt) } }?.trim().orEmpty()
-            if (draft.isBlank() || draft == raw || draft == prompt || draft.startsWith("{") || draft.startsWith("[") ||
-                draft.startsWith("~~~") || draft.startsWith("\u0060\u0060\u0060") || !CorrectionGrammar.validUtf16(draft))
-                return hold("暂时无法起草，已保留口述")
-            fun numbers(value: String) = Regex("[0-9]+").findAll(value).map { it.value }.toSet()
+            if (!usable(draft, raw, prompt, source?.old.orEmpty()))
+                return VoiceResult.Hold("未生成草稿，请核对素材和 AI 设置后重试", if (usePrior) "" else raw)
             if (numbers(prompt) != numbers(draft)) return VoiceResult.Hold("草稿数字有变化，请核对", draft)
-            return if (usePrior) VoiceResult.Edit(prior!!.inverse().copy(value = draft)) else VoiceResult.Insert(draft)
+            if (source != null && draft.length > CORRECTION_LIMIT) return VoiceResult.Hold("成稿较长，核对后可复制替换原文", draft)
+            return if (source != null) VoiceResult.Edit(source.copy(value = draft), generated = true) else VoiceResult.Insert(draft)
         }
         if (intent is VoiceDecision.Change) {
             val r = intent.revision
@@ -129,6 +161,21 @@ internal class UnifiedSpeech {
         return VoiceResult.Insert(if (repeated.containsMatchIn(raw) || intent == VoiceDecision.Unclear) raw else normal)
     }
 
+    private fun lastTurn(doc: VoiceDocument?, sentenceOnly: Boolean): VoicePatch? {
+        val previous = speech ?: return null
+        val turn = lastTurnStart ?: return null
+        if (doc == null || doc.selected || turn !in previous.at until previous.at + previous.value.length) return null
+        // A moved caret is harmless only when the entire same document still matches.
+        val expected = previous.after
+        if (doc != expected && (!doc.complete || doc != expected.copy(start = doc.start, end = doc.end))) return null
+        val text = previous.value.drop(turn - previous.at)
+        val end = text.trimEnd { it in "。！？!?\n " }
+        val start = if (sentenceOnly) end.indexOfLast { it in "。！？!?\n" } + 1 else 0
+        val material = text.drop(start)
+        if (material.isBlank() || material.length > CORRECTION_LIMIT) return null
+        return VoicePatch(doc, turn + start, material, "")
+    }
+
     private suspend fun safely(block: suspend () -> String?): String? = try { block() } catch (_: Exception) {
         currentCoroutineContext().ensureActive()
         null
@@ -139,13 +186,27 @@ internal class UnifiedSpeech {
         private val confirmations = setOf("确认", "确定", "确认修改")
         private val refusals = setOf("取消", "取消修改", "不要", "算了", "不改了", "不用了")
         private val undoWords = setOf("撤销", "撤消", "撤销修改", "撤销纠错", "撤回上一步", "撤回刚刚的修改")
+        private const val FORM = "(?:一[份封篇个则条])?(?:正式的?|简短的?)?(?:会议|开会|活动|放假)?" +
+            "(?:通知|邮件|公告|文案|邀请函|稿子|发言稿|文章)"
+        private const val CONVERT = "(?:转成|转为|转换成|整理成|改写成|改成|润色成|排版成)"
+        private val standaloneTransform = Regex("(?:请|麻烦)?(?:帮我|替我|给我)$CONVERT$FORM")
+        private val transform = Regex("^(?:请|麻烦)?(?:帮我|替我|给我)?(?:把|将)?" +
+            "((?:刚才|刚刚|前面|上面|之前)(?:说的|的)?(?:这|那)?(?:一?句(?:话)?|一?段(?:话|文字|内容)?|口述|这些)?|" +
+            "上一句(?:话)?|这(?:句(?:话)?|段(?:话|文字|内容)?)|选中(?:的)?(?:文字|正文|内容|这段话)?|选区)" +
+            "[，, ]*(?:帮我)?(?:$CONVERT|写成|生成)$FORM$")
+        private fun numbers(value: String) = Regex("[0-9]+").findAll(value).map { it.value }.toList()
+        private fun usable(text: String, vararg echoes: String) = text.isNotBlank() &&
+            echoes.none { CorrectionGrammar.clean(text) == CorrectionGrammar.clean(it) } &&
+            !text.startsWith('{') && !text.startsWith('[') && !text.startsWith("~~~") &&
+            !text.startsWith("```") && CorrectionGrammar.validUtf16(text)
         private val selectionRequest = Regex("^(?:请|帮我|麻烦|把选中(?:的文字)?|把这段)*(?:润色|精简|缩短|扩写|改写|翻译|改得|纠正|调整语气)")
         private val hints = Regex("通知|稿子|公告|邮件|起草|整理成|开头写|润色|换成|改成|替换|删除|插入|更正|不对|撤回|改一下")
         private val explicitEdit = Regex("^(?:请|帮我|麻烦)?(?:把.+(?:改成|改为|换成|替换)|我要改|删除|删掉|纠错|更正|修改第|在.+后(?:面)?(?:加|插入))")
         private val reported = Regex("如果|例如|比如|假如|他说|她说|[？?]")
         private val repeated = Regex("(.{1,12})[，,。！! ]*\\1")
         fun preserveRaw(raw: String) = CorrectionGrammar.clean(raw) in undoWords || VoiceSemantics.literal(raw) ||
-            selectionRequest.containsMatchIn(raw) || raw.contains("点改") ||
+            BoundarySpeech.preserve(raw) || transform.matches(CorrectionGrammar.clean(raw)) ||
+            standaloneTransform.matches(CorrectionGrammar.clean(raw)) || selectionRequest.containsMatchIn(raw) || raw.contains("点改") ||
             hints.containsMatchIn(raw) || explicitEdit.containsMatchIn(raw) || repeated.containsMatchIn(raw) || WritingIntent.request(raw) != null
     }
 }

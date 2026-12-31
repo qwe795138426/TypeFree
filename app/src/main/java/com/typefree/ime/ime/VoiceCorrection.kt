@@ -149,13 +149,19 @@ internal object SpokenDraft {
 }
 
 /** Conservative fallback only when no text model is available. */
-internal data class WritingIntent(val replace: Boolean) {
+internal enum class WritingIntent {
+    NEW, SENTENCE, LAST_TURN, SESSION;
+    val replace get() = this != NEW
+
     companion object {
         private val write = Regex("(?:^|[，。！,;； ])(?:请|麻烦)?(?:帮我|替我|给我|请)(?:写|起草|拟|草拟|撰写)(?:一[份封篇个则条])?[^，。！？]{0,18}(?:通知|邮件|稿子|文案|公告|邀请函|申请书|发言稿|信)")
         private val organize = Regex("(?:请|麻烦|帮我|替我|给我|把刚才|把上面|把这些|把这段).{0,14}(?:整理成|改写成|润色成|排版成)(?:一[份封篇个则条])?(?:正式的?)?(?:通知|邮件|稿子|文案|公告|邀请函|申请书|发言稿|信|文章)")
         private val reported = Regex("^[‘“\"「]|(?:他说|她说|有人说|原话|例如|比如|能不能|会不会|怎么写|要不要|不用|不要|如果|假如|听写|让他|让她|转述|转告)|[？?]")
 
         private val prior = Regex("刚才|刚刚|前面|以上|上面|之前|上述|前文|这几段|前几段|刚说|把这些|把这段|prior|previous|above|these notes", RegexOption.IGNORE_CASE)
+        // Only an explicit source clause can turn a following brief into a back-reference.
+        private val sourceClause = Regex("^[，,。；; ]*(?:内容|素材|正文)?(?:就|请)?(?:用|使用|根据|采用|按照|参考)" +
+            "(?:刚才|刚刚|上面|之前|前面)(?:说的|的)?(?:这|那)?(一?段|几段|几句|一?句)?(?:口述|内容|材料|素材|话|文字)[。！! ]*$")
         fun refersBack(raw: String): Boolean {
             val command = organize.find(raw)
             if (command != null && command.range.first < 3) {
@@ -168,9 +174,27 @@ internal data class WritingIntent(val replace: Boolean) {
         }
         fun request(raw: String): WritingIntent? {
             if (reported.containsMatchIn(raw)) return null
-            val request = organize.find(raw) ?: write.find(raw) ?: return null
+            val organization = organize.find(raw)
+            val request = organization ?: write.find(raw) ?: return null
             if (request.range.first > 0 && raw[request.range.first - 1] in "说问让") return null
-            return WritingIntent(request.range.first < 3 && refersBack(raw))
+            // In “帮我写个通知，刚才的会议取消了”, 刚才 belongs to the brief,
+            // not to the source of the writing task.
+            if (request.range.first >= 3) return NEW
+            if (organization == null) {
+                val clause = sourceClause.matchEntire(raw.drop(request.range.last + 1))
+                if (clause != null) return when (clause.groupValues[1]) {
+                    "句", "一句" -> SENTENCE
+                    "几段", "几句" -> SESSION
+                    else -> LAST_TURN
+                }
+                if (!prior.containsMatchIn(request.value)) return NEW
+            } else if (!refersBack(raw)) return NEW
+            return when {
+                request.value.contains("几段") || request.value.contains("这些") -> SESSION
+                request.value.contains('句') -> SENTENCE
+                request.value.contains('段') -> LAST_TURN
+                else -> SESSION
+            }
         }
     }
 }

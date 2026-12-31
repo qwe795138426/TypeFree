@@ -74,7 +74,7 @@ class V350HelpWriteAndAskAiLoopTest {
     /**
      * 模拟可交互的真实 InputConnection，支持完整的 batchEdit、setSelection、commitText、deleteSurroundingText。
      */
-    internal class SimulatedEditorInputConnection(initialText: String = "") : InputConnection {
+    internal open class SimulatedEditorInputConnection(initialText: String = "") : InputConnection {
         var textBuffer: StringBuilder = StringBuilder(initialText)
         var cursorStart: Int = initialText.length
         var cursorEnd: Int = initialText.length

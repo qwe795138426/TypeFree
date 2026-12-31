@@ -16,24 +16,45 @@ internal data class VoiceDocument(
 
     companion object {
         const val LIMIT = 32768
+        private fun window(text: String, offset: Int, a: Int, b: Int, full: Boolean) =
+            VoiceDocument(text, offset, minOf(a, b), maxOf(a, b), full).takeIf { it.valid() }
+
         fun read(ic: InputConnection): VoiceDocument? {
             val extracted = runCatching {
                 val e = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = LIMIT }, 0)
                 if (e?.text == null || e.partialStartOffset != -1) null else {
                     val value = e.text.toString()
-                    VoiceDocument(value, e.startOffset, e.selectionStart, e.selectionEnd,
-                        e.startOffset == 0 && value.length < LIMIT).takeIf { it.valid() }
+                    window(value, e.startOffset, e.selectionStart, e.selectionEnd,
+                        e.startOffset == 0 && value.length < LIMIT)
                 }
             }.getOrNull()
-            if (extracted != null) return extracted
-            if (Build.VERSION.SDK_INT >= 31) runCatching {
+            val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull()
+            val surrounding = if (Build.VERSION.SDK_INT >= 31 && (extracted == null || extracted.selected || !selected.isNullOrEmpty())) runCatching {
                 val w = ic.getSurroundingText(LIMIT / 2, LIMIT / 2, 0) ?: return@runCatching null
-                VoiceDocument(w.text.toString(), w.offset, w.selectionStart, w.selectionEnd, false).takeIf { it.valid() }
-            }.getOrNull()?.let { return it }
+                window(w.text.toString(), w.offset, w.selectionStart, w.selectionEnd, false)
+            }.getOrNull() else null
+            val doc = extracted ?: surrounding
+            if (doc != null) {
+                // null means unsupported, not proof of a collapsed cursor. A contradictory
+                // second view is different: never choose whichever would authorize a write.
+                val body = if (doc.selected) doc.text.substring(doc.start, doc.end) else ""
+                if (selected != null && selected != body) return null
+                if (doc.selected && selected == null) {
+                    // A stale, still-highlighted snapshot may actually be a caret now. Check
+                    // the adjacent characters where supported; null is not an empty boundary.
+                    val left = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
+                    val right = runCatching { ic.getTextAfterCursor(1, 0)?.toString() }.getOrNull()
+                    if (left != null && (doc.start > 0 || doc.offset == 0) && left != doc.text.take(doc.start).takeLast(1)) return null
+                    if (right != null && (doc.end < doc.text.length || doc.complete) && right != doc.text.drop(doc.end).take(1)) return null
+                }
+                if (surrounding != null && extracted != null && (surrounding.offset + surrounding.start != doc.offset + doc.start ||
+                        surrounding.end - surrounding.start != doc.end - doc.start ||
+                        (surrounding.selected && surrounding.text.substring(surrounding.start, surrounding.end) != body))) return null
+                return doc
+            }
             // Do not manufacture an absolute offset. Only an existing exact selection may be committed.
-            val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull() ?: return null
-            return VoiceDocument(selected, 0, 0, selected.length, false, selectionOnly = true)
-                .takeIf { selected.isNotEmpty() && it.valid() }
+            if (selected.isNullOrEmpty()) return null
+            return VoiceDocument(selected, 0, 0, selected.length, false, selectionOnly = true).takeIf { it.valid() }
         }
     }
 }
@@ -50,7 +71,9 @@ internal data class VoicePatch(val before: VoiceDocument, val at: Int, val old: 
 internal class VoiceEditor(
     val read: () -> VoiceDocument?, private val bound: () -> Boolean,
     private val select: (Int, Int) -> Boolean, private val commit: (String) -> Boolean,
-    private val batch: (() -> Boolean) -> Boolean = { it() }
+    private val batch: (() -> Boolean) -> Boolean = { it() },
+    private val verifyTail: (String) -> Boolean = { false },
+    private val selectionEnd: () -> Int? = { null }
 ) {
     fun replace(p: VoicePatch): Boolean = runCatching {
         val d = p.before
@@ -60,32 +83,52 @@ internal class VoiceEditor(
         batch {
             if (!bound() || read() != d || !bound()) return@batch false
             if (d.selectionOnly && chosen != d) return@batch false
-            if (chosen != d && !select(d.offset + p.at, d.offset + p.end)) return@batch false
-            var committed = false
+            var verified = false
+            var accepted = false
             try {
+                if (chosen != d && !select(d.offset + p.at, d.offset + p.end)) return@batch false
                 if (!bound() || read() != chosen || !bound()) return@batch false
-                committed = commit(p.value)
-                committed && bound() && (d.selectionOnly || read() == p.after) && bound()
+                accepted = commit(p.value)
+                if (!bound()) return@batch false
+                // Some hosts apply a write despite reporting false, or acknowledge a no-op.
+                // Never retry commitText. A selection-only editor cannot support range undo.
+                verified = if (d.selectionOnly) accepted && verifyTail(p.value) else read() == p.after
+                verified && bound()
             } finally {
-                if (!committed && chosen != d && bound() && d.start >= 0 && read() == chosen && bound()) {
-                    select(d.offset + d.start, d.offset + d.end)
+                if (!verified && (chosen.selected || chosen != d) && bound()) {
+                    val live = runCatching { read() }.getOrNull()
+                    // Undo only our transient selection when readback disappears. Restoring
+                    // a caret cannot delete text. Never chase a different visible selection.
+                    val lostWindow = (!accepted && live == null) || (live?.selectionOnly == true && live.text == p.old)
+                    if ((live == chosen || (lostWindow && (chosen != d || selectionEnd() != null))) && bound()) {
+                        val caret = when {
+                            d.selectionOnly -> selectionEnd()
+                            d.start < 0 -> d.offset + p.end
+                            else -> d.offset + d.end
+                        }
+                        if (caret != null && bound()) select(caret, caret)
+                    }
                 }
             }
         }
     }.getOrDefault(false)
 
     companion object {
-        fun android(ic: InputConnection, bound: () -> Boolean) = VoiceEditor(
+        fun android(ic: InputConnection, selectionEnd: () -> Int? = { null }, bound: () -> Boolean) = VoiceEditor(
             { if (bound()) VoiceDocument.read(ic) else null }, bound, ic::setSelection,
-            { ic.commitText(it, 1) }, { work -> ic.tryBatch { work() } }
+            { ic.commitText(it, 1) }, { work -> ic.tryBatch { work() } },
+            { value -> value.isNotEmpty() && ic.getSelectedText(0).isNullOrEmpty() &&
+                ic.getTextBeforeCursor(value.length, 0)?.toString() == value }, selectionEnd
         )
     }
 }
 
 internal sealed interface VoiceResult {
     data class Insert(val text: String, val undoText: String? = null) : VoiceResult
-    data class Edit(val patch: VoicePatch, val undo: Boolean = false) : VoiceResult
-    data class Hold(val reason: String, val draft: String, val choices: List<VoicePatch> = emptyList()) : VoiceResult
+    data class Edit(val patch: VoicePatch, val undo: Boolean = false, val generated: Boolean = false,
+        val spokenUndo: String? = null) : VoiceResult
+    data class Hold(val reason: String, val draft: String, val choices: List<VoicePatch> = emptyList(),
+        val mixedSpeech: Boolean = false) : VoiceResult
 }
 
 /** Ground explicit commands locally. Ordinals count non-blank paragraphs or literal matches,
