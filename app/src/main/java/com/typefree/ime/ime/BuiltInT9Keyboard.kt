@@ -38,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -51,6 +52,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -1553,6 +1555,84 @@ internal object T9SwipeGestureGuard {
     }
 }
 
+internal data class T9TopHints(val actionBadge: String, val swipeNumberHint: String = "")
+
+/** Pure keycap presentation: the bindings passed to the pointer handlers are never changed. */
+internal fun t9TopHints(
+    mode: KeycapBadgeMode,
+    key: Char,
+    swipeUp: KeyGestureBinding?,
+    longPress: KeyGestureBinding?
+): T9TopHints = when (mode) {
+    KeycapBadgeMode.NONE -> T9TopHints("")
+    KeycapBadgeMode.SWIPE_UP -> T9TopHints(swipeUp?.compactKeycapBadge().orEmpty())
+    KeycapBadgeMode.LONG_PRESS -> {
+        val action = longPress?.takeUnless { key == '0' && it.type == KeyGestureActionType.SPACE_DEFAULT_HOLD }
+            ?.compactKeycapBadge().orEmpty()
+        val digit = swipeUp?.takeIf { it.type == KeyGestureActionType.COMMIT_TEXT }?.text?.singleOrNull()
+        val hint = if ((key == '0' || key in '2'..'9') && digit != null && digit in '0'..'9') "↑$digit" else ""
+        T9TopHints(action, hint)
+    }
+}
+
+@Composable
+private fun T9SwipeNumberFace(
+    hints: T9TopHints,
+    swipeUpArmed: Boolean,
+    bottomBadgeText: String,
+    swipeDownArmed: Boolean,
+    primary: @Composable () -> Unit
+) {
+    val palette = LocalTypeFreeKeyboardPalette.current
+    val badgeSp = (9.2f * LocalKeyboardMetrics.current.keyFontScale).sp
+    val muted = palette.keyTextMuted.copy(alpha = 0.80f)
+    val style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+    // Each band is measured separately. Give the numeric hint first claim on the
+    // top row; the hold badge can ellipsize rather than paint over it or the key label.
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(start = 2.dp, end = 2.dp, top = 1.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = hints.swipeNumberHint,
+                color = if (swipeUpArmed) palette.primaryMicSolid else muted,
+                fontWeight = if (swipeUpArmed) FontWeight.Bold else FontWeight.Medium,
+                fontSize = badgeSp,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.clipToBounds()
+            )
+            if (hints.actionBadge.isNotEmpty()) {
+                Text(
+                    text = hints.actionBadge,
+                    color = muted,
+                    fontSize = badgeSp,
+                    style = style,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.End,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 2.dp).clipToBounds()
+                )
+            }
+        }
+        Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) { primary() }
+        if (bottomBadgeText.isNotEmpty()) {
+            Text(
+                text = bottomBadgeText,
+                color = if (swipeDownArmed) palette.primaryMicSolid else muted,
+                fontWeight = if (swipeDownArmed) FontWeight.Bold else FontWeight.SemiBold,
+                fontSize = badgeSp,
+                style = style,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.End).padding(end = 2.dp).clipToBounds()
+            )
+        }
+    }
+}
+
 @Composable
 private fun T9DigitCharKey(
     spec: T9KeySpec,
@@ -1604,11 +1684,8 @@ private fun T9DigitCharKey(
         spec.letters
     }
 
-    val topBadgeText = when (keycapBadgeMode) {
-        KeycapBadgeMode.SWIPE_UP -> swipeUpBinding?.compactKeycapBadge().orEmpty()
-        KeycapBadgeMode.LONG_PRESS -> longPressBinding?.compactKeycapBadge().orEmpty()
-        KeycapBadgeMode.NONE -> ""
-    }
+    val topHints = t9TopHints(keycapBadgeMode, spec.digit.first(), swipeUpBinding, longPressBinding)
+    val topBadgeText = topHints.actionBadge
     val bottomBadgeText = if (keycapBadgeMode != KeycapBadgeMode.NONE) {
         swipeDownBinding?.compactKeycapBadge().orEmpty()
     } else {
@@ -1802,7 +1879,30 @@ private fun T9DigitCharKey(
                 .clip(RoundedCornerShape(T9_KEY_CORNER))
                 .background(if (pressed) palette.capsuleSelectedBg else palette.keyCapBg)
                 .border(0.6.dp, palette.keyBorder.copy(alpha = 0.7f), RoundedCornerShape(T9_KEY_CORNER))
-        ) {
+        ) face@{
+            // Damp four-letter keys at larger font scales, as in the normal face.
+            val baseMainSp = when {
+                spec.isDelimiterKey -> 15.8f
+                primaryText.length >= 4 && metrics.keyFontScale > 1.05f -> 16.8f
+                else -> 18.5f
+            }
+            val mainLabel: @Composable (Modifier) -> Unit = { labelModifier ->
+                Text(
+                    text = primaryText,
+                    fontSize = (baseMainSp * metrics.keyFontScale).sp,
+                    fontWeight = if (spec.isDelimiterKey && isComposing) FontWeight.Medium else FontWeight.Normal,
+                    color = if (spec.isDelimiterKey && isComposing) palette.primaryMicSolid else palette.keyTextPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    letterSpacing = if (spec.isDelimiterKey || primaryText.length >= 4) 0.sp else 0.6.sp,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                    modifier = labelModifier
+                )
+            }
+            if (topHints.swipeNumberHint.isNotEmpty()) {
+                T9SwipeNumberFace(topHints, swipeUpArmed, bottomBadgeText, swipeDownArmed) { mainLabel(Modifier) }
+                return@face
+            }
             if (topBadgeText.isNotEmpty()) {
                 Text(
                     text = topBadgeText,
@@ -1817,25 +1917,7 @@ private fun T9DigitCharKey(
                 )
             }
 
-            // Center main letters / delimiter label (4-letter keys PQRS/WXYZ gently damped so 125% keyFontScale never clips keycap edges)
-            val baseMainSp = when {
-                spec.isDelimiterKey -> 15.8f
-                primaryText.length >= 4 && metrics.keyFontScale > 1.05f -> 16.8f
-                else -> 18.5f
-            }
-            Text(
-                text = primaryText,
-                fontSize = (baseMainSp * metrics.keyFontScale).sp,
-                fontWeight = if (spec.isDelimiterKey && isComposing) FontWeight.Medium else FontWeight.Normal,
-                color = if (spec.isDelimiterKey && isComposing) palette.primaryMicSolid else palette.keyTextPrimary,
-                maxLines = 1,
-                softWrap = false,
-                letterSpacing = if (spec.isDelimiterKey || primaryText.length >= 4) 0.sp else 0.6.sp,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(top = if (topBadgeText.isNotEmpty()) 6.5.dp else 0.dp)
-            )
+            mainLabel(Modifier.align(Alignment.Center).padding(top = if (topBadgeText.isNotEmpty()) 6.5.dp else 0.dp))
 
             if (bottomBadgeText.isNotEmpty()) {
                 Text(
@@ -1906,11 +1988,8 @@ private fun T9SpaceKey(
     var keyOriginInWindow by remember { mutableStateOf(Offset.Zero) }
     var keySizePx by remember { mutableStateOf(IntSize.Zero) }
 
-    val topBadgeText = when (keycapBadgeMode) {
-        KeycapBadgeMode.SWIPE_UP -> swipeUpBinding?.compactKeycapBadge().orEmpty()
-        KeycapBadgeMode.LONG_PRESS -> longPressBinding?.takeIf { it.type != KeyGestureActionType.SPACE_DEFAULT_HOLD }?.compactKeycapBadge().orEmpty()
-        KeycapBadgeMode.NONE -> ""
-    }
+    val topHints = t9TopHints(keycapBadgeMode, '0', swipeUpBinding, longPressBinding)
+    val topBadgeText = topHints.actionBadge
     val bottomBadgeText = if (keycapBadgeMode != KeycapBadgeMode.NONE) {
         swipeDownBinding?.compactKeycapBadge().orEmpty()
     } else {
@@ -2130,7 +2209,22 @@ private fun T9SpaceKey(
                 .background(faceBg)
                 .border(0.6.dp, borderColor, RoundedCornerShape(T9_KEY_CORNER)),
             contentAlignment = Alignment.Center
-        ) {
+        ) face@{
+            val mainLabel: @Composable () -> Unit = {
+                Text(
+                    text = displayLabel,
+                    fontSize = ((if (activeSpaceVoice) 12.0f else 14.2f) * metrics.keyFontScale).sp,
+                    fontWeight = if (activeSpaceVoice || isComposing) FontWeight.SemiBold else FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
+                )
+            }
+            if (!activeSpaceVoice && !isCursorSliding && topHints.swipeNumberHint.isNotEmpty()) {
+                T9SwipeNumberFace(topHints, swipeUpArmed, bottomBadgeText, swipeDownArmed, mainLabel)
+                return@face
+            }
             if (!activeSpaceVoice && !isCursorSliding && topBadgeText.isNotEmpty()) {
                 Text(
                     text = topBadgeText,
@@ -2157,15 +2251,7 @@ private fun T9SpaceKey(
                         .padding(bottom = 2.dp, end = 5.dp)
                 )
             }
-            Text(
-                text = displayLabel,
-                fontSize = ((if (activeSpaceVoice) 12.0f else 14.2f) * metrics.keyFontScale).sp,
-                fontWeight = if (activeSpaceVoice || isComposing) FontWeight.SemiBold else FontWeight.Medium,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false))
-            )
+            mainLabel()
         }
     }
 }
