@@ -31,6 +31,7 @@ class ReadingVoiceTest {
         val sent = mutableListOf<String>()
         val clips = mutableListOf<String>()
         val requests = mutableListOf<ReadingRequest>()
+        val finds = mutableListOf<List<IntRange>>()
         val editor = SimulatedEditorInputConnection()
         val app = FullSimulatedImeHost(initialState = ImeUiState(currentInputType = 1, inputSessionToken = 9),
             mockConnection = editor, aiEngine = AiPipelineEngine(httpClient = OkHttpClient.Builder().addInterceptor { chain ->
@@ -42,7 +43,10 @@ class ReadingVoiceTest {
                 Response.Builder().request(r).protocol(Protocol.HTTP_1_1).code(200).message("OK")
                     .body(body.toResponseBody("application/json".toMediaType())).build()
             }.build()))
-        val session = ReadingPreview(source, { focused }, { material }) { original, action ->
+        val session = ReadingPreview(source, { focused }, { material }, onFind = { original, hits ->
+            assertSame(source, original)
+            finds.add(hits)
+        }) { original, action ->
             assertSame(source, original)
             material = null
             requests += ReadingRequest(original, action)
@@ -76,6 +80,110 @@ class ReadingVoiceTest {
     private val facts = "合成园艺周报：周一播种，周二观察，周五记录。"
     private val three = "1. 周一播种\n2. 周二观察\n3. 周五记录"
     private val example = "把这篇文章整理成三条，复制到剪贴板"
+
+    @Test fun explicitFindDoesNotBecomeDictationInTheSharingPreview() = runBlocking {
+        val source = sourceOf("android.intent.action.SEND", "text/plain")
+        Preview(snapshot(source, "合成园艺简报。交付日期是周五。")).use { p ->
+            p.final("笔记：三点浇水。")
+            val before = p.editor.actionsHistory.toList()
+            p.final("在材料里找交付日期")
+            assertEquals("find must not write to the note", before, p.editor.actionsHistory)
+            assertTrue(p.sent.isEmpty() && p.requests.isEmpty() && p.clips.isEmpty())
+        }
+    }
+
+    @Test fun sharedTextAndProcessTextFindExactHitsWithoutAuthorizingAnythingElse() = runBlocking {
+        val body = "🌱周报。交付日期是周五。复核交付日期是周一。"
+        val first = body.indexOf("交付日期")
+        val last = body.lastIndexOf("交付日期")
+        for (action in listOf("android.intent.action.SEND", "android.intent.action.PROCESS_TEXT")) {
+            val type = sourceOf(action, "text/plain")
+            val source = if (type == Source.SHARE) sharedText(body, "出货日期", null) else snapshot(type, body)
+            Preview(source).use { p ->
+                val owner = p.start()
+                p.final("请在正文里查找‘复核交付日期是周一。’", owner)
+                p.final("在材料里找交付日期", owner) // already consumed
+                p.final("在材料里找交付日期")
+                p.final("在材料里找出货日期")
+                assertEquals(listOf(listOf(last - 2 until body.length),
+                    listOf(first until first + 4, last until last + 4), emptyList<IntRange>()), p.finds)
+                assertTrue(p.editor.actionsHistory.isEmpty())
+                assertTrue(p.requests.isEmpty() && p.sent.isEmpty() && p.clips.isEmpty())
+                p.final("合成笔记：五点出发。")
+                assertEquals("合成笔记：五点出发。", p.editor.currentText())
+                p.final("整理摘要")
+                p.generate()
+                assertTrue(p.sent.single().contains(body))
+                assertFalse(p.sent.single().contains("五点出发"))
+                assertEquals(3, p.finds.size)
+                assertTrue(p.clips.isEmpty())
+            }
+        }
+    }
+
+    @Test fun ambiguousSpeechOutsideTheGrammarKeepsTheExistingRoute() = runBlocking {
+        val material = snapshot(Source.SELECTION, "交付日期是周五。")
+        for (line in listOf("他说在材料里找交付日期", "不要在材料里找交付日期", "在材料里找交付日期吗？",
+            "在材料里找‘交付日期’，然后整理", "找交付日期")) {
+            Preview(material).use { p ->
+                p.app.repository.updateSettings { it.copy(llmConfig = it.llmConfig.copy(enabled = false)) }
+                p.final(line)
+                assertEquals(line, p.editor.currentText())
+                assertTrue(p.finds.isEmpty() && p.requests.isEmpty() && p.sent.isEmpty() && p.clips.isEmpty())
+            }
+        }
+        Preview(material).use { p ->
+            p.voice.readingEditor = { null }
+            p.app.repository.updateSettings { it.copy(llmConfig = it.llmConfig.copy(enabled = false)) }
+            p.final("在材料里找交付日期")
+            assertEquals("在材料里找交付日期", p.editor.currentText())
+            assertTrue(p.finds.isEmpty())
+        }
+        val pdf = extractPages(1) { _, emit -> emit(material.text) }
+        Preview(pdf).use { p ->
+            p.final("在材料里找交付日期")
+            assertEquals("在材料里找交付日期", p.editor.currentText())
+            assertTrue(p.finds.isEmpty())
+            p.final("整理摘要")
+            assertSame(pdf, p.requests.single().material)
+        }
+    }
+
+    @Test fun cancelBlurMaterialSwapOrNewRecordingCannotApplyAnOldFind() = runBlocking {
+        val material = snapshot(Source.SHARE, "交付日期是周五。")
+        val phrase = "在材料里找交付日期"
+        Preview(material).use { p ->
+            val found = p.start()
+            p.final(phrase, found)
+            val canceled = p.start()
+            p.voice.cancelRecordingOrProcessing()
+            p.final(phrase, canceled)
+            val blurred = p.start()
+            p.session.close()
+            p.session.bind()
+            p.final(phrase, blurred)
+            val superseded = p.start()
+            val next = p.start()
+            p.final(phrase, superseded)
+            p.final(phrase, next)
+            val changed = p.start()
+            p.material = snapshot(Source.SHARE, material.text)
+            p.final(phrase, changed)
+            assertEquals(listOf(listOf(0..3), listOf(0..3)), p.finds)
+            assertTrue(p.editor.actionsHistory.isEmpty())
+            assertTrue(p.requests.isEmpty() && p.sent.isEmpty() && p.clips.isEmpty())
+        }
+        Preview(material).use { a ->
+            val old = a.start()
+            Preview(snapshot(Source.SHARE, material.text)).use { b ->
+                val next = b.start()
+                a.final(phrase, old)
+                assertTrue(a.finds.isEmpty() && b.finds.isEmpty())
+                b.final(phrase, next)
+                assertEquals(listOf(listOf(0..3)), b.finds)
+            }
+        }
+    }
 
     @Test fun articleCountTravelsThroughTheOrdinaryMicWithoutChangingTheNote() = runBlocking {
         Preview(sharedText(facts, "非正文标题", null)).use { p ->

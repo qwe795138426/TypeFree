@@ -9,6 +9,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.PersistableBundle
+import android.graphics.Color
+import android.graphics.Rect
+import android.text.Spannable
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
@@ -18,6 +26,7 @@ import android.os.Looper
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.doOnLayout
 import com.typefree.core.offline.AiTask
 import com.typefree.ime.TypeFreeApp
 import kotlinx.coroutines.*
@@ -80,28 +89,104 @@ class ReadingIntakeActivity : Activity() {
         cloudDisclosed = plan.egressAllowed
         val notice = if (cloudDisclosed) "收到的材料可能发送到云端模型（包括本机失败时）。" else "仅本机模型，不发送到云端。"
         screen("${material.scope}\n${plan.badge.shortLabel} · $notice\n语音按键盘设置识别。确认整理后才处理正文。")
+        val canFind = ReadingFind.supports(material.source)
         val input = EditText(this).apply {
-            hint = "用 TypeFree 麦克风说「整理成三条，复制到剪贴板」"
+            hint = if (canFind) "用麦克风说「在材料里找交付日期」或「整理成三条」"
+            else "用 TypeFree 麦克风说「整理成三条，复制到剪贴板」"
             maxLines = 2
             isSaveEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
             filterTouchesWhenObscured = true
         }
-        val session = ReadingPreview(material, { foreground() && input.hasFocus() && command === input },
-            { pending }, ::startReading)
+        panel.addView(input)
+        val body = TextView(this).apply { textSize = 17f; text = material.text }
+        fun samePreview() = foreground() && pending === material && command === input
+        val showFind = if (canFind) addFindControls(body, ::samePreview) else null
+        val session = ReadingPreview(material, { samePreview() && input.hasFocus() }, { pending },
+            onFind = { original, matches ->
+                if (original === material && samePreview() && input.hasFocus()) showFind?.invoke(matches)
+            }, submit = ::startReading)
         binding = session
         command = input
         input.privateImeOptions = session.editorHint
         input.setOnFocusChangeListener { _, focused -> if (focused) session.bind() else session.close() }
-        panel.addView(input)
         input.requestFocus()
         session.bind()
         val actions = LinearLayout(this)
         panel.addView(actions)
         button("整理摘要", actions) { startReading(material, ReadingIntent.SUMMARIZE) }
         button("整理并复制", actions) { startReading(material, ReadingIntent.SUMMARIZE_AND_COPY) }
-        label(material.text)
+        panel.addView(body)
+    }
+
+    private fun addFindControls(body: TextView, current: () -> Boolean): (List<IntRange>) -> Unit {
+        val controls = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        panel.addView(controls)
+        val status = TextView(this).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val excerpt = TextView(this).apply { textSize = 17f }
+        controls.addView(status)
+        controls.addView(excerpt)
+        val nav = LinearLayout(this)
+        controls.addView(nav)
+        val previous = button("上一处", nav) {}
+        val next = button("下一处", nav) {}
+        val locate = button("看原文", nav) {}
+        val text = body.text.toString()
+        val background = BackgroundColorSpan(0xFFFFDE73.toInt())
+        val foreground = ForegroundColorSpan(Color.BLACK)
+        val document by lazy {
+            body.setText(text, TextView.BufferType.SPANNABLE)
+            body.text as Spannable
+        }
+        var selection = ReadingFindSelection(emptyList())
+        fun show() {
+            controls.visibility = View.VISIBLE
+            val hit = selection.hit
+            document.removeSpan(background)
+            document.removeSpan(foreground)
+            nav.visibility = if (hit == null) View.GONE else View.VISIBLE
+            excerpt.visibility = nav.visibility
+            if (hit == null) {
+                status.text = "当前材料中未找到原句"
+                excerpt.text = ""
+                return
+            }
+            status.text = "第 ${selection.index + 1} 处，共 ${selection.count} 处"
+            previous.isEnabled = selection.hasPrevious
+            next.isEnabled = selection.hasNext
+            document.setSpan(background, hit.first, hit.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            document.setSpan(foreground, hit.first, hit.last + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            val range = ReadingFind.excerpt(text, hit)
+            excerpt.setText(SpannableString(text.substring(range)).apply {
+                val start = hit.first - range.first
+                val end = hit.last - range.first + 1
+                setSpan(BackgroundColorSpan(background.backgroundColor), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                setSpan(ForegroundColorSpan(Color.BLACK), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            })
+        }
+        previous.setOnClickListener { if (current() && selection.previous()) show() }
+        next.setOnClickListener { if (current() && selection.next()) show() }
+        locate.setOnClickListener {
+            val shown = selection
+            val hit = shown.hit ?: return@setOnClickListener
+            if (!current()) return@setOnClickListener
+            panel.doOnLayout {
+                if (!current() || selection !== shown || shown.hit != hit) return@doOnLayout
+                val layout = body.layout ?: return@doOnLayout
+                val line = layout.getLineForOffset(hit.first)
+                val pad = body.totalPaddingTop
+                body.requestRectangleOnScreen(Rect(0, pad + layout.getLineTop(line),
+                    body.width, pad + layout.getLineBottom(line)), true)
+            }
+        }
+        return { matches ->
+            selection = ReadingFindSelection(matches)
+            show()
+        }
     }
 
     // Internal call only. The unified router must supply a trusted intent, never an Intent extra.
@@ -164,11 +249,12 @@ class ReadingIntakeActivity : Activity() {
         (panel.parent as ScrollView).scrollTo(0, 0)
     }
     private fun label(value: String) = panel.addView(TextView(this).apply { textSize = 17f; text = value })
-    private fun button(value: String, parent: LinearLayout = panel, action: () -> Unit) = parent.addView(Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+    private fun button(value: String, parent: LinearLayout = panel, action: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
         text = value
         filterTouchesWhenObscured = true
         setOnClickListener { action() }
-    })
+        parent.addView(this)
+    }
     private fun loseFocus() {
         binding?.close()
         val request = active ?: return

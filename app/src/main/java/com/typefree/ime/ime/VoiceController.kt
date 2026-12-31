@@ -1404,6 +1404,12 @@ class VoiceController(
                         discardReading(owner)
                         return
                     }
+                    val find = if (unified) ReadingPreview.findQuery(marker, exec.rawTranscript) else null
+                    if (find != null) {
+                        discardReading(owner, cancel = false)
+                        ReadingPreview.finishFind(marker, find)
+                        return
+                    }
                     val operation = if (unified) ReadingSpeech.operation(exec.rawTranscript) else null
                     if (operation != null) {
                         // Release IME state before a synchronous Activity callback hides the keyboard.

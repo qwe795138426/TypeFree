@@ -78,6 +78,7 @@ internal class ReadingPreview(
     private val material: Snapshot,
     private val focused: () -> Boolean,
     private val pending: () -> Snapshot?,
+    private val onFind: (Snapshot, List<IntRange>) -> Unit = { _, _ -> },
     private val submit: (Snapshot, ReadingIntent) -> Unit
 ) {
     val editorHint = PREFIX + UUID.randomUUID()
@@ -118,6 +119,21 @@ internal class ReadingPreview(
         fun valid(marker: Marker): Boolean {
             val preview = current ?: return false
             return preview.turn === marker && preview.ready()
+        }
+
+        fun findQuery(marker: Marker, final: String): String? {
+            val preview = current ?: return null
+            if (!valid(marker) || !ReadingFind.supports(preview.material.source)) return null
+            return ReadingFind.query(final)
+        }
+
+        fun finishFind(marker: Marker, query: String) {
+            val preview = current ?: return
+            if (preview.turn !== marker || !ReadingFind.supports(preview.material.source)) return
+            preview.turn = null // one ASR final; keep the preview bound for the next recording
+            if (!preview.ready()) return
+            val material = preview.material
+            preview.onFind(material, ReadingFind.matches(material.text, query))
         }
 
         fun finish(marker: Marker, operation: ReadingIntent?): Boolean {
