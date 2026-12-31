@@ -24,6 +24,8 @@ class VoiceNoticeTest {
     companion object {
         const val BODY = "然后为 ZH Viewer 设计更加现代的界面吧同时，可以考虑继续增强它的后端性能。"
         const val PUNCTUATE = "在界面和同时之间加个逗号。"
+        const val MOVE = "把同时后面的逗号移到同时前面。"
+        const val MOVE_BETWEEN = "把同时后面的逗号移到界面和同时之间。"
         val CORRECTED = BODY.replace("吧同时", "吧，同时")
         const val SOURCE = "下午 3 点到 4 点开会。"
         const val COMMAND = "把刚才那句话转成一个会议通知。"
@@ -277,14 +279,84 @@ class VoiceNoticeTest {
         }
     }
 
-    @Test fun micMixedPunctuationKeepsParticleAndDiscardsCommand() = runBlocking {
-        Session("").use { f ->
-            f.say(BODY + PUNCTUATE)
-            assertEquals(CORRECTED, f.ic.currentText())
+    @Test fun moveAcrossOneWordIsOneReversiblePatchNotAnExtraComma() = runBlocking {
+        val body = BODY.replace(" ZH Viewer ", "ZH Viewer")
+        val moved = body.replace("同时，", "，同时")
+        for (command in listOf(MOVE, MOVE_BETWEEN)) Session(body).use { f ->
+            f.reply = command
+            f.say(command)
+            assertEquals(command, moved, f.ic.currentText())
             assertEquals(1, f.ic.commits)
+            assertEquals("commitText('，同时')", f.ic.actionsHistory.last())
+            assertTrue(f.requests.isEmpty())
+            f.say("撤销")
+            assertEquals(body, f.ic.currentText())
+        }
+    }
+
+    @Test fun oppositeDirectionPreservesTheActualMarkAndRechecksTheEditor() = runBlocking {
+        val text = BODY.replace('，', ',')
+        val command = "请将可以之前的逗号挪到可以之后。"
+        Session(text).use { f ->
+            f.reply = command
+            f.say(command)
+            assertEquals(text.replace(",可以", "可以,"), f.ic.currentText())
+            assertTrue(f.requests.isEmpty())
+        }
+        Session(text).use { f ->
+            f.reply = command
+            f.say(command, beforeFinal = { f.ic.textBuffer.setCharAt(0, '新') })
+            assertEquals("新" + text.drop(1), f.ic.currentText())
+            assertTrue(f.ic.actionsHistory.isEmpty() && f.requests.isEmpty())
+        }
+    }
+
+    @Test fun mixedMoveKeepsTheParticleAndNeverFlushesTheCommandAsText() = runBlocking {
+        for (live in listOf(false, true)) Session("").use { f ->
+            f.say(BODY + MOVE_BETWEEN, liveWrite = live, streamedPrefix = if (live) BODY else "")
+            assertEquals(BODY.replace("同时，", "，同时"), f.ic.currentText())
+            assertFalse(f.ic.actionsHistory.any { it.contains(MOVE_BETWEEN) })
             assertTrue(f.requests.isEmpty())
             f.say("撤销")
             assertEquals(BODY, f.ic.currentText())
+        }
+    }
+
+    @Test fun moveNeedsBothAnchorsAndNeverGuessesBetweenOccurrences() = runBlocking {
+        for (text in listOf(CORRECTED, BODY.replace("同时，", "同时"), BODY.replace("界面", "正文"))) {
+            Session(text).use { f ->
+                f.say(MOVE_BETWEEN)
+                assertTrue(f.phase is VoicePhase.Error)
+                assertTrue(f.ic.actionsHistory.isEmpty() && f.requests.isEmpty())
+                assertEquals(text, f.ic.currentText())
+            }
+        }
+        Session(BODY + BODY).use { f ->
+            f.reply = MOVE
+            f.say(MOVE)
+            assertTrue((f.phase as VoicePhase.Error).message.contains("第几处"))
+            assertTrue(f.ic.actionsHistory.isEmpty())
+            f.say("第二处")
+            assertEquals(BODY + BODY.replace("同时，", "，同时"), f.ic.currentText())
+        }
+    }
+
+    @Test fun onlyAnExplicitMoveCanReorderText() = runBlocking {
+        for (line in listOf("别$MOVE", "他说：$MOVE", "“$MOVE”", "编辑器会$MOVE")) Session(BODY).use { f ->
+            f.reply = line
+            f.say(line)
+            assertEquals(BODY + line, f.ic.currentText())
+        }
+    }
+
+    @Test fun micMixedPunctuationKeepsParticleAndDiscardsCommand() = runBlocking {
+        for (body in listOf(BODY, BODY.replace(" ZH Viewer ", "ZH Viewer"))) Session("").use { f ->
+            f.say(body + PUNCTUATE)
+            assertEquals(body.replace("吧同时", "吧，同时"), f.ic.currentText())
+            assertEquals(1, f.ic.commits)
+            assertTrue(f.requests.isEmpty())
+            f.say("撤销")
+            assertEquals(body, f.ic.currentText())
         }
     }
 

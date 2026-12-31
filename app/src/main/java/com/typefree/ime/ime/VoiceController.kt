@@ -1316,7 +1316,7 @@ class VoiceController(
                 // Flush dictation, not a known edit command. For a pure command leave the
                 // existing live tail to the verified rollback/patch path below.
                 val finalRaw = preTranscribedText.orEmpty()
-                val dictated = BoundarySpeech.dictatedBeforeRemoval(finalRaw)
+                val dictated = BoundarySpeech.dictatedBeforeEdit(finalRaw)
                 if (dictated != "") {
                     val flush = composer.onRecordingFinished(dictated ?: finalRaw, needsPolishing = true)
                     if (flush?.failure != null) {

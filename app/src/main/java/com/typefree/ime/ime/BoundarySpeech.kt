@@ -1,7 +1,6 @@
 package com.typefree.ime.ime
 
-/** Local punctuation edits: insert between verified literal anchors or remove a named mark
- * within the current sentence. Neither operation delegates document edits to a model. */
+/** Local punctuation edits at verified literal anchors. Never delegate these edits to a model. */
 internal object BoundarySpeech {
     private val marks = mapOf("逗号" to "，", "句号" to "。", "顿号" to "、", "分号" to "；", "冒号" to "：")
     private const val WORD = "[\\p{L}\\p{N}]{1,24}"
@@ -102,14 +101,92 @@ internal object BoundarySpeech {
         return VoiceResult.Edit(patches.single())
     }
 
+    private fun boundaries(text: String, left: String, right: String) = sequence {
+        for (i in text.indices) {
+            if (!text.startsWith(left, i)) continue
+            val end = i + left.length
+            // Prefer direct adjacency if the right anchor itself begins with a particle.
+            val between = if (text.startsWith(right, end)) "" else gap.matchAt(text, end)?.value ?: continue
+            if (!text.startsWith(right, end + between.length)) continue
+            val existing = between.takeLastWhile { it in "，,。；;：:、" }
+            yield((end + between.length - existing.length) to existing)
+        }
+    }
+
+    private const val SIDE = "(?:之?[前后]|[前后]面)"
+    // Reluctant words leave the whole directional suffix (之前/之后) intact.
+    private val relocation = Regex("(?:请|麻烦)?(?:帮我)?(?:把|将)(${WORD}?)($SIDE)的?($markNames)" +
+        "(?:移动到|移到|挪到|移至)(?:(${WORD}?)($SIDE)|($WORD)(?:和|与|跟)($WORD)之间)吧?")
+    private data class Move(val spoken: String, val match: MatchResult)
+
+    // Only a complete imperative, alone or after a sentence break. Never detach a
+    // move from the middle of an explanation, a negation or an attributed example.
+    private fun parseMove(raw: String): Move? {
+        if ('移' !in raw && '挪' !in raw) return null
+        val line = CorrectionGrammar.clean(raw)
+        val start = line.indexOfLast { it in "。！？!?\n" } + 1
+        val match = relocation.matchEntire(line.substring(start).trimStart()) ?: return null
+        val spoken = line.take(start)
+        if (spoken.isNotEmpty() && (!spoken.contains(match.groupValues[1]) || openQuote(spoken) ||
+                reported.containsMatchIn(spoken.dropLast(1)))) return null
+        return Move(spoken, match)
+    }
+
+    /** Only transpose one literal word and its adjacent mark. A second anchor
+     * constrains the landing site; never cut first or rewrite intervening prose. */
+    private fun move(command: Move, doc: VoiceDocument?): VoiceResult {
+        val (spoken, match) = command
+        val (word, side, name, target, direction, left, right) = match.destructured
+        val fromAfter = '后' in side
+        val mixed = spoken.isNotEmpty()
+        fun hold(reason: String) = VoiceResult.Hold(reason, spoken)
+        if (doc == null || doc.selectionOnly) return hold("未能核对原文，标点未移动")
+        if (mixed && (doc.start < 0 || doc.selected || spoken.length > CORRECTION_LIMIT))
+            return hold("未能核对口述位置，标点未移动")
+        val offset = if (doc.selected) doc.start else 0
+        val text = when {
+            mixed -> spoken
+            doc.selected -> doc.text.substring(doc.start, doc.end)
+            else -> doc.text
+        }
+        if (target.isNotEmpty() && (target != word || ('后' in direction) == fromAfter))
+            return hold("请说明同一个原词前后的标点位置")
+        val destinations = if (left.isEmpty()) null else boundaries(text, left, right).map { it.first }.toSet()
+        val choices = mutableListOf<VoicePatch>()
+        for (i in text.indices) {
+            if (!text.startsWith(word, i)) continue
+            val source = if (fromAfter) i + word.length else i - 1
+            if (source !in text.indices || !matchesMark(text, source, name)) continue
+            val destination = if (fromAfter) i else i + word.length
+            if (destinations != null && destination !in destinations) continue
+            val outside = if (fromAfter) destination - 1 else destination
+            if (text.getOrNull(outside)?.let { it in "，,。.;；：:、！？!?" } == true)
+                return hold("目标位置已有标点，未移动")
+            val at = minOf(i, source)
+            val old = text.substring(at, at + word.length + 1)
+            val value = if (fromAfter) text[source] + word else word + text[source]
+            choices += if (mixed) VoicePatch(doc, doc.start, "", text.replaceRange(at, at + old.length, value))
+                else VoicePatch(doc, offset + at, old, value)
+            if (choices.size > 9) return hold("匹配太多，请说更长的原词")
+        }
+        if (choices.isEmpty()) return hold("未找到对应的原词和$name，未移动")
+        if (choices.size > 1) return VoiceResult.Hold("有 ${choices.size} 处，请说第几处", spoken, choices, mixedSpeech = mixed)
+        if (mixed) return VoiceResult.Insert(choices.single().value, spoken)
+        if (!doc.complete && !doc.selected)
+            return VoiceResult.Hold("仅可见局部，移动这里的$name？请说确认", "", choices)
+        return VoiceResult.Edit(choices.single())
+    }
+
     private fun preservesInsertion(raw: String) = raw.contains("之间") && marks.keys.any { raw.contains(it) }
-    fun preserve(raw: String) = preservesInsertion(raw) || parseRemoval(raw) != null
+    fun preserve(raw: String) = preservesInsertion(raw) || parseRemoval(raw) != null || parseMove(raw) != null
 
     /** Null is ordinary speech; empty means the final contains only the command. */
-    fun dictatedBeforeRemoval(raw: String): String? = if (VoiceSemantics.literal(raw)) null else parseRemoval(raw)?.spoken
+    fun dictatedBeforeEdit(raw: String): String? = if (VoiceSemantics.literal(raw)) null
+        else parseRemoval(raw)?.spoken ?: parseMove(raw)?.spoken
 
     fun resolve(raw: String, doc: VoiceDocument?, recent: () -> VoicePatch? = { null }): VoiceResult? {
         parseRemoval(raw)?.let { return remove(it, doc, if (it.spoken.isEmpty()) recent() else null) }
+        parseMove(raw)?.let { return move(it, doc) }
         if (!preservesInsertion(raw)) return null
         val line = CorrectionGrammar.clean(raw)
         val command = suffix.find(line) ?: return VoiceResult.Insert(raw)
@@ -128,17 +205,8 @@ internal object BoundarySpeech {
             doc.selected -> doc.text.substring(doc.start, doc.end)
             else -> doc.text
         }
-        val points = mutableListOf<Pair<Int, String>>()
-        for (i in text.indices) {
-            if (!text.startsWith(left, i)) continue
-            val end = i + left.length
-            // Prefer direct adjacency if the right anchor itself begins with a particle.
-            val between = if (text.startsWith(right, end)) "" else gap.matchAt(text, end)?.value ?: continue
-            if (!text.startsWith(right, end + between.length)) continue
-            val existing = between.takeLastWhile { it in "，,。；;：:、" }
-            points += (end + between.length - existing.length) to existing
-            if (points.size > 99) return hold("匹配太多，请说更长的两侧原词")
-        }
+        val points = boundaries(text, left, right).take(100).toList()
+        if (points.size > 99) return hold("匹配太多，请说更长的两侧原词")
         if (points.isEmpty()) return hold("没找到相邻的「$left」和「$right」，请核对原词")
         if (points.any { it.second.isNotEmpty() && it.second != mark && !(mark == "，" && it.second == ",") })
             return hold("两处原词间已有其他标点，请说明要替换的标点")
