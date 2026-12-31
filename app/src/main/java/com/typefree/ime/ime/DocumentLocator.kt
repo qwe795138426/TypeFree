@@ -4,17 +4,24 @@ package com.typefree.ime.ime
  * a neighbour must touch the word (apart from horizontal spacing and field separators).
  * Neither the document nor the search results go through the intent classifier. */
 internal object DocumentLocator {
-    private val polite = Regex("^(?:请|麻烦)?(?:帮我|替我)?(?:请)?")
+    private const val POLITE = "(?:请|麻烦)?(?:帮我|替我)?(?:请)?"
+    private val polite = Regex("^$POLITE")
     private val trailingSelection = Regex("^(?:把|将)(.{1,120}?)(?:选中|选取)$")
     private val change = Regex("^(?:把|将)([^，,。；;！？!?\\r\\n]{1,120}?)(?:改成|改为|换成|替换成|替换为)(.+)$")
     private val paragraph = Regex("^(?:关于|提到|包含|写着|写到|说到)?(.{1,48}?)(?:的)?(?:那|这)一?段(?:(?:里面的|里的|中的|里面|里|中|的)(.+))?$")
     private val adjacent = Regex("^(.{1,48}?)(后面|前面|之后|之前|后|前)的(.{1,64})$")
     private val ordinal = Regex("^第([一二三四五六七八九十]|[1-9][0-9]?)(段|处|个)(?:的|里的|中的)?(.*)$")
     private val rows = Regex("[^\\r\\n]+")
-    private val boundary = Regex("[。！？!，,；;\\n]\\s*(?=(?:请|麻烦|帮我|替我|把|将|选中|选取))")
+    private val boundary = Regex("[。！？!，,；;\\n]\\s*(?=$POLITE(?:把|将|选中|选取))")
     private val reported = Regex("(?:原话|引用|转述|例如|比如|假如|如果|他说|她说|有人说|说过|写道|告诉我|提问|例句|不要|别把|能否|是否|怎么|应该|需要|听写[，,])|说[：:，,]|[？?『』]")
     private val compound = Regex("再把|再将|改成|改为|替换成|替换为|换成|选中|选取")
     private val moreText = Regex("[。！？!；;\\r\\n]")
+    // A comma can also be part of ordinary replacement text (“周五，上午九点”).
+    private val nextEdit = Regex(
+        "(?:[，,、]\\s*|并且|并|再|接着|随后|顺便)" +
+            "(?:(?:请|麻烦|帮我|替我|并且|并|再|接着|随后|顺便)\\s*){0,4}" +
+            "(?:删|移除|清空|去掉|插入|添加|加上|追加|改写|修改|替换|撤销|移动|换行|复制|剪切|粘贴|把|将)"
+    )
     private val separators = " \t　：:、，,"
     private fun literal(s: String) = s.trim().removeSurrounding("“", "”").removeSurrounding("「", "」").removeSurrounding("\"")
     fun preserve(raw: String) = raw.contains("选中") || raw.contains("选取") || raw.contains("那段") ||
@@ -41,13 +48,14 @@ internal object DocumentLocator {
         if (!preserve(raw)) return null
         val line = CorrectionGrammar.clean(raw)
         if (reported.containsMatchIn(raw) || VoiceSemantics.literal(raw)) return VoiceResult.Insert(raw)
-        val split = boundary.findAll(line).lastOrNull()
-        val target = if (split == null) parse(line, "") else {
+        // Do not mistake a second action (“，请删除…”) for the start of a command.
+        val target = parse(line, "") ?: boundary.findAll(line).lastOrNull()?.let { split ->
             val spoken = line.take(split.range.last + 1).trimEnd(' ', '，', ',', '；', ';')
             parse(line.drop(split.range.last + 1), spoken.takeUnless { it in setOf("请", "麻烦", "帮我") }.orEmpty())
         } ?: return null
         if (compound.containsMatchIn(target.spoken) || compound.containsMatchIn(target.phrase) ||
-            moreText.containsMatchIn(target.replacement.orEmpty()) || target.replacement.orEmpty().contains("然后"))
+            moreText.containsMatchIn(target.replacement.orEmpty()) || target.replacement.orEmpty().contains("然后") ||
+            nextEdit.containsMatchIn(target.replacement.orEmpty()))
             return VoiceResult.Hold("请分开说，每次操作一个位置", "")
         fun hold(message: String) = VoiceResult.Hold(message, target.spoken)
         if (target.phrase.isBlank() || target.phrase.length > 120 || target.replacement?.isBlank() == true ||
@@ -61,27 +69,37 @@ internal object DocumentLocator {
         val insertion = VoicePatch(doc, doc.start, "", target.spoken)
         if (!insertion.after.valid()) return hold("正文过长，请分段口述")
         val action = locate(insertion.after, target)
-        if (action is VoiceResult.Edit) {
-            // A newly dictated topic must not silently qualify a word in the previous
-            // document, or vice versa. Require the same match on one side alone.
+        // Validate the whole set BEFORE routing: an ordinal answer must never unlock a
+        // range we would reject as a direct edit. Do not drop or renumber dubious hits.
+        val candidates = action.ranges()
+        val spokenEnd = doc.start + target.spoken.length
+        val spoken by lazy { locate(VoiceDocument(target.spoken), target).ranges() }
+        val existing by lazy { locate(doc, target).ranges() }
+        fun grounded(p: VoicePatch): Boolean {
+            val (source, at) = when {
+                p.at >= doc.start && p.end <= spokenEnd -> spoken to p.at - doc.start
+                p.end <= doc.start -> existing to p.at
+                p.at >= spokenEnd -> existing to p.at - target.spoken.length
+                else -> return false
+            }
+            if (candidates.size == 1 && source.size != 1) return false
+            return source.any { it.at == at && it.old == p.old }
+        }
+        if (!candidates.all(::grounded))
+            return VoiceResult.Prefaced(insertion, VoiceResult.Hold("已保留口述，请另说要操作的原词和段落", ""))
+        if (action is VoiceResult.Edit && action.patch.at >= doc.start && action.patch.end <= spokenEnd) {
             val p = action.patch
-            val inSpeech = p.at >= doc.start && p.end <= insertion.after.start
-            val source = if (inSpeech) VoiceDocument(target.spoken) else doc
-            val at = when {
-                inSpeech -> p.at - doc.start
-                p.end <= doc.start -> p.at
-                p.at >= insertion.after.start -> p.at - target.spoken.length
-                else -> -1
-            }
-            val original = (locate(source, target) as? VoiceResult.Edit)?.patch
-            if (original == null || original.at != at || original.old != p.old)
-                return VoiceResult.Prefaced(insertion, VoiceResult.Hold("已保留口述，请另说要修改的原词和段落", ""))
-            if (inSpeech) {
-                val revised = target.spoken.replaceRange(at, at + p.old.length, p.value)
-                return VoiceResult.Edit(insertion.copy(value = revised), spokenUndo = target.spoken)
-            }
+            val revised = target.spoken.replaceRange(p.at - doc.start, p.end - doc.start, p.value)
+            return VoiceResult.Edit(insertion.copy(value = revised), spokenUndo = target.spoken)
         }
         return VoiceResult.Prefaced(insertion, action)
+    }
+
+    private fun VoiceResult.ranges() = when (this) {
+        is VoiceResult.Edit -> listOf(patch)
+        is VoiceResult.Select -> listOf(range)
+        is VoiceResult.Hold -> choices
+        else -> error("Unexpected locator result")
     }
 
     private fun locate(doc: VoiceDocument, target: Target): VoiceResult {

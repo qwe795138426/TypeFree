@@ -106,7 +106,10 @@ internal class UnifiedSpeech {
         val local = if (target != null) null else DocumentLocator.resolve(raw, doc) ?: BoundarySpeech.resolve(raw, doc)
         if (local != null) {
             val result = (local as? VoiceResult.Prefaced)?.action ?: local
-            if (result is VoiceResult.Hold && result.choices.isNotEmpty()) clarification = result
+            if (result is VoiceResult.Hold) {
+                if (result.choices.isNotEmpty()) clarification = result
+                else if (local is VoiceResult.Prefaced) expiredAnswer = true
+            }
             return local
         }
         // Resolve a deictic writing request before literal “把 X 改成 Y” or the text-only

@@ -290,6 +290,102 @@ class DocumentLocatorTest {
         }
     }
 
+    @Test fun aSecondEditIsNeverReplacementTextOrAClarification() = runBlocking {
+        val first = change.removeSuffix("。")
+        for (suffix in listOf("，删除下一段", ", 删掉最后一句。", "，再删除第二段", "，请删除下一段",
+                "，接着插入一行", "并删除下一段", "，把下一段删掉", "，改写下一段")) {
+            val command = first + suffix
+            Mic(notes).use { m ->
+                m.say(command)
+                assertEquals(command, notes, m.ic.currentText())
+                assertTrue(m.ic.actionsHistory.isEmpty())
+                assertTrue(command, (m.phase as? VoicePhase.Error)?.message?.contains("分开") == true)
+            }
+            val r = DocumentLocator.resolve(command, VoiceDocument("收成：周二或周二。", start = 0))
+            assertTrue("$r", r is VoiceResult.Hold && r.choices.isEmpty())
+        }
+    }
+
+    @Test fun projectedAmbiguityCannotBorrowTheSpokenTopic() = runBlocking {
+        val doc = VoiceDocument("周二或周二。", start = 0)
+        val raw = "收成，把收成那段的周二改成周五"
+        val result = DocumentLocator.resolve(raw, doc) as VoiceResult.Prefaced
+        assertEquals("收成周二或周二。", result.insertion.after.text)
+        val held = result.action as VoiceResult.Hold
+        assertTrue("invalid choices: ${held.choices.map { it.at }}", held.choices.isEmpty())
+        for (next in listOf("第一处", "第二处", "确认", "第一段")) Mic(doc.text).use { m ->
+            m.ic.cursorStart = 0
+            m.ic.cursorEnd = 0
+            m.say(raw)
+            assertEquals(result.insertion.after.text, m.ic.currentText())
+            assertFalse((m.phase as VoicePhase.Error).message.contains("第几处"))
+            m.say(next)
+            assertEquals(next, result.insertion.after.text, m.ic.currentText())
+            assertEquals(listOf("commitText('收成')"), m.ic.actionsHistory)
+        }
+    }
+
+    @Test fun confirmingAnInvalidProjectionCannotModifyTheOldDocument() = runBlocking {
+        for ((old, spoken) in listOf("周二或周二。" to "收成", "收成：" to "周二或周二",
+                "周二。\n收成：周二。" to "收成", "周二或周二。" to "收成：周二或")) {
+            val at = if (old == "收成：") old.length else 0
+            Mic(old).use { m ->
+                m.ic.cursorStart = at
+                m.ic.cursorEnd = at
+                m.say("$spoken，$change")
+                val body = old.replaceRange(at, at, spoken)
+                assertEquals(body, m.ic.currentText())
+                m.say("第二处")
+                assertEquals(body, m.ic.currentText())
+                assertEquals("", m.selected)
+            }
+        }
+    }
+
+    @Test fun streamingAndSelectionCannotKeepInvalidCandidatesOrSwallowANewNote() = runBlocking {
+        val old = "周二或周二。"
+        for (command in listOf(change, "选中收成那段的周二")) Mic(old).use { m ->
+            m.ic.cursorStart = 0
+            m.ic.cursorEnd = 0
+            m.live("收成，$command")
+            assertTrue(m.phase is VoicePhase.Error)
+            m.say("第二处")
+            assertEquals("收成$old", m.ic.currentText())
+            assertEquals("", m.selected)
+            m.say("补充一条。")
+            assertEquals("收成补充一条。$old", m.ic.currentText())
+        }
+    }
+
+    @Test fun independentlyGroundedAmbiguityStillAllowsOnePreciseEditAndUndo() = runBlocking {
+        val row = "收成：周二或周二。"
+        for ((old, prefix) in listOf(row to "备注。", "" to row, "播种。\n" to row)) {
+            Mic(old).use { m ->
+                m.say(prefix + change)
+                assertEquals(old + prefix, m.ic.currentText())
+                assertTrue((m.phase as VoicePhase.Error).message.contains("第几处"))
+                m.say("第二处")
+                assertEquals((old + prefix).replace("或周二", "或周五"), m.ic.currentText())
+                m.say("撤销")
+                assertEquals(old + prefix, m.ic.currentText())
+            }
+        }
+    }
+
+    @Test fun deletionWordsInDictationOrReportedCommandsAreLiteral() = runBlocking {
+        val two = "把收成那段的周二改成周五，删除下一段"
+        for (line in listOf("他说：$two", "“$two”", "收成那段注明了删除下一段的原因。", "周五，删除下一段是文档里的例句。")) {
+            Mic(notes).use { m ->
+                m.say(line)
+                assertEquals(line, notes + line, m.ic.currentText())
+            }
+        }
+        Mic(notes).use { m ->
+            m.say("把收成那段的周二改成周五，上午九点")
+            assertEquals(revised.replace("周五", "周五，上午九点"), m.ic.currentText())
+        }
+    }
+
     @Test fun cancellingOrUndoingASelectionNeverCommitsAndCannotFollowAChangedDocument() = runBlocking {
         for (answer in listOf("撤销", "取消选中")) Mic(notes).use { m ->
             m.ic.cursorStart = 1
