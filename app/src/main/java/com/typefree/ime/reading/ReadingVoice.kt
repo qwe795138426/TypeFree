@@ -9,10 +9,13 @@ import kotlinx.coroutines.ensureActive
 
 /** Same fixed, non-personalized transform for button and speech. */
 internal suspend fun ReadingRequest.generate(engine: AiPipelineEngine, settings: AppSettings): String? {
+    val task = SUMMARY_TASK + (intent.points?.let {
+        "整理成 $it 条不同要点，每行一条，按 1. 开始连续编号，不加标题。材料不足时只写有依据的要点，不要凑数。"
+    } ?: "")
     val output = engine.runTextTransform(
         settings = settings.copy(dictionary = emptyList()),
-        activeStyle = ToneStyle(name = "摘要", emoji = "", summary = "", promptInstruction = SUMMARY_TASK),
-        rawOrSelectedText = input, explicitInstruction = SUMMARY_TASK, includePersonalSlots = false
+        activeStyle = ToneStyle(name = "摘要", emoji = "", summary = "", promptInstruction = task),
+        rawOrSelectedText = input, explicitInstruction = task, includePersonalSlots = false
     ).getOrThrow().finalOutput
     currentCoroutineContext().ensureActive()
     return accept(output)
@@ -22,7 +25,7 @@ internal suspend fun ReadingRequest.generate(engine: AiPipelineEngine, settings:
  * interim transcript or model. Everything outside the grammar remains ordinary voice input. */
 internal object ReadingSpeech {
     private const val REQUEST = "(?:请|麻烦|帮我|给我|请帮我|麻烦帮我|请你|请你帮我)?"
-    private const val OBJECT = "(?:(?:这|该|当前|分享的|选中的|刚才分享的)?(?:一)?(?:篇|段|份|个)?(?:文章|材料|内容|正文|文本|选文|文档|资料|网页|PDF)(?:的内容)?)"
+    private const val OBJECT = "(?:(?:这|该|当前|分享的|选中的|刚才分享的)?(?:一)?(?:篇|段|份|个)?(?:文章|材料|内容|正文|文字|文本|选文|文档|资料|网页|PDF)(?:的内容)?)"
     private const val TASK = "(?:总结|整理|概括|归纳|摘要|提炼)(?:一下|下|成摘要|成一份摘要|要点|摘要)?"
     // Only a first-person description of the reading context may precede a request.
     // Never search arbitrary dictation for the last actionable-looking substring.
@@ -37,10 +40,16 @@ internal object ReadingSpeech {
         RegexOption.IGNORE_CASE
     )
     private val space = Regex("[ \\t　]+")
+    // Parse a bounded list length only after a complete summary request. Pass the
+    // integer, never the dictated instruction, into the fixed transform.
+    private val count = Regex(
+        "(?:成|为|[，,。]?(?:列出|分成|分为))?(10|[1-9一二两三四五六七八九十])(?:个(?:要点|重点)|条(?:要点|重点|摘要)?|点)"
+    )
+    private val summaryOnly = Regex("[，,。]?(?:只要|仅要|只需|仅需|仅|只)(?:摘要|总结|结果)")
     private val delivery = Regex(
-        "[，,。]?(?:并且|并|然后|再|顺便|但是|但)?(?:请|帮我)?(不要|不用|别|无需|不需要)?" +
+        "[，,。]?(?:并且|并|然后|再|顺便|但是|但)?(?:请|帮我)?(不要|不用|别|无需|不需要|不)?" +
             "(?:把(?:整理好的)?(?:摘要|结果))?" +
-            "(?:复制(?:摘要|结果)?(?:到剪[贴切]板)?|(?:存储|放|保存|写入|拷贝)(?:到|至)?剪[贴切]板)"
+            "(?:复制(?:摘要|结果)?(?:(?:到|至)剪[贴切]板)?|(?:存储|放|保存|写入|拷贝)(?:到|至)?剪[贴切]板)"
     )
 
     fun operation(final: String): ReadingIntent? {
@@ -48,13 +57,18 @@ internal object ReadingSpeech {
         val line = final.trim().trimEnd('。', '.', '！', '!').replace(space, "")
         val start = context.matchAt(line, 0)?.value?.length ?: 0
         val request = summary.matchAt(line, start) ?: return null
-        val tail = line.substring(request.range.last + 1)
-        if (tail.isEmpty()) return ReadingIntent.SUMMARIZE
-        // Only a complete, explicit result destination can authorize a clipboard write.
-        // Questions, quotes, corrections and other unconsumed text stay with dictation.
-        val destination = delivery.matchEntire(tail) ?: return null
-        return if (destination.groups[1] == null) ReadingIntent.SUMMARIZE_AND_COPY
-        else ReadingIntent.SUMMARIZE
+        val afterTask = request.range.last + 1
+        val quantity = count.matchAt(line, afterTask)
+        val points = quantity?.groupValues?.get(1)?.let {
+            it.toIntOrNull() ?: ("一二三四五六七八九十".indexOf(it.replace('两', '二')) + 1)
+        }
+        val tail = line.substring(afterTask + (quantity?.value?.length ?: 0))
+        // Nothing except an explicit positive destination authorizes automatic copy.
+        val copy = when {
+            tail.isEmpty() || summaryOnly.matches(tail) -> false
+            else -> (delivery.matchEntire(tail) ?: return null).groups[1] == null
+        }
+        return ReadingIntent(copy, points)
     }
 }
 

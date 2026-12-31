@@ -81,7 +81,7 @@ class ReadingIntakeActivity : Activity() {
         val notice = if (cloudDisclosed) "收到的材料可能发送到云端模型（包括本机失败时）。" else "仅本机模型，不发送到云端。"
         screen("${material.scope}\n${plan.badge.shortLabel} · $notice\n语音按键盘设置识别。确认整理后才处理正文。")
         val input = EditText(this).apply {
-            hint = "用 TypeFree 麦克风说「总结并复制」"
+            hint = "用 TypeFree 麦克风说「整理成三条，复制到剪贴板」"
             maxLines = 2
             isSaveEnabled = false
             importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
@@ -120,7 +120,9 @@ class ReadingIntakeActivity : Activity() {
         pending = null
         val request = ReadingRequest(material, operation)
         active = request
-        screen("${material.scope}\n正在整理…")
+        val format = operation.points?.let { "$it 条要点" } ?: "摘要"
+        val destination = if (operation.copyResult) "，完成后复制" else "，仅显示"
+        screen("${material.scope}\n正在整理$format$destination…")
         generation = scope.launch {
             val summary = try {
                 request.generate(app.aiEngine, settings)
@@ -133,7 +135,8 @@ class ReadingIntakeActivity : Activity() {
                 screen("未生成摘要。请检查文本模型配置或缩短材料。")
                 button("返回材料") { preview(material) }
             } else {
-                screen("${material.scope} · 摘要")
+                screen("${material.scope}\n摘要")
+                request.countWarning?.let { label(it) }
                 button("复制摘要") { copy(request, true) }
                 label(summary)
                 copy(request, false)

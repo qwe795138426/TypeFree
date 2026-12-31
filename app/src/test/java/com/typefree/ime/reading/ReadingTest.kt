@@ -69,6 +69,16 @@ class ReadingTest {
         assertEquals(uncertain, extractPages(1) { _, emit -> emit(uncertain) }.text)
     }
 
+    @Test fun decoratedLinkCardsDoNotBecomeArticles() {
+        val url = "https://example.invalid/read"
+        for (line in listOf("链接：$url", "网页链接： $url", "《$url》", "【链接】$url", "\u200B$url",
+                "分享链接: $url", "($url)", "「$url」", "【合成周报】\n$url")) {
+            assertTrue(line, reject { sharedText(line, "合成周报", null) }.hint.contains("正文"))
+        }
+        val body = "链接：$url，正文：周二观察。"
+        assertEquals(body, sharedText(body, null, null).text)
+    }
+
     @Test fun noSilentTruncation() {
         reject { snapshot(Source.SHARE, null) }
         reject { snapshot(Source.SELECTION, " \n") }
