@@ -7,7 +7,7 @@ import java.io.ByteArrayOutputStream
 import kotlin.math.sqrt
 
 /** Consumes 200 ms little-endian mono frames from WavAudioRecorder, not ASR partials. */
-internal class PauseSegmenter(private val threshold: Double) {
+internal class PauseSegmenter(private val threshold: Double, private val minimumFrames: Int = 2) {
     private val pcm = ByteArrayOutputStream()
     private var lead: ByteArray? = null
     private var voiced = 0
@@ -38,7 +38,7 @@ internal class PauseSegmenter(private val threshold: Double) {
     }
 
     fun finish(): ByteArray? {
-        val segment = if (voiced >= 2) pcm.toByteArray() else null
+        val segment = if (voiced >= minimumFrames) pcm.toByteArray() else null
         pcm.reset()
         voiced = 0
         quiet = 0

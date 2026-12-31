@@ -42,6 +42,7 @@ import com.typefree.ime.ime.VoiceDrag
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -196,7 +197,7 @@ fun VoiceMainPanel(
             else -> if (settings.whisperModeEnabled) {
                 tr("轻声耳语高敏模式 · 靠近麦克风轻声说", "Whisper mode · Speak softly near mic", "輕聲耳語高敏模式 · 靠近麥克風輕聲說")
             } else {
-                tr("按住说话 · 左滑取消 · 上滑快译", "Hold to speak · Left to cancel · Up to translate", "按住說話 · 左滑取消 · 上滑快譯")
+                tr("轻点连说 · 按住说话 · 上滑快译", "Tap or hold to speak · Up to translate", "輕點連說 · 按住說話 · 上滑快譯")
             }
         }
 
@@ -253,12 +254,29 @@ fun VoiceMainPanel(
             label = "haloScale"
         )
 
+        val micDescription = when {
+            isProcessing -> tr("正在处理语音", "Processing speech", "正在處理語音")
+            isRecording -> tr("停止录音", "Stop recording", "停止錄音")
+            else -> tr("开始语音输入", "Start voice input", "開始語音輸入")
+        }
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .padding(top = (16f * s).dp)
                 .size(width = (160f * s).dp, height = (96f * s).dp)
-                .pointerInput(Unit) {
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    contentDescription = micDescription
+                    if (isProcessing) disabled() else onClick {
+                        when (currentPhaseState) {
+                            is VoicePhase.Processing -> return@onClick false
+                            is VoicePhase.Recording -> currentOnFinishHandsFree()
+                            else -> { currentOnMicDown(); currentOnMicUp() }
+                        }
+                        true
+                    }
+                }
+                .pointerInput(uiState.inputSessionToken) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         down.consume()
@@ -374,7 +392,7 @@ fun VoiceMainPanel(
                         ) {
                             Icon(
                                 imageVector = TypeFreeIcons.Mic,
-                                contentDescription = "轻点说话",
+                                contentDescription = null,
                                 tint = palette.onPrimaryMic,
                                 modifier = Modifier.size((26f * s).dp)
                             )
@@ -481,9 +499,6 @@ fun VoiceMainPanel(
             }
 
             // Bottom-Center Stadium White Key (`104.dp × 42.dp`, adaptive Enter/Action label)
-            if (!isProcessing && !isRecording && !isTopOverlayExpanded && !uiState.isPunctuationStripOpen) {
-                com.typefree.ime.ime.ContinuousButton(uiState, onAction, Modifier.align(Alignment.CenterStart))
-            }
             val enterInfo = uiState.resolveEnterActionInfo(appLang != AppLang.EN)
             val enterInteraction = remember { MutableInteractionSource() }
             val enterPressed by enterInteraction.collectIsPressedAsState()

@@ -1,0 +1,165 @@
+package com.typefree.ime.ime
+
+import android.os.Build
+import android.view.inputmethod.ExtractedTextRequest
+import android.view.inputmethod.InputConnection
+
+/** Field-local UTF-16 window. Never serialize or give this to a prompt builder. */
+internal data class VoiceDocument(
+    val text: String, val offset: Int = 0, val start: Int = -1, val end: Int = start,
+    val complete: Boolean = true, val selectionOnly: Boolean = false
+) {
+    val selected get() = start >= 0 && end > start
+    fun valid() = offset >= 0 && offset <= Int.MAX_VALUE - text.length && text.length <= LIMIT &&
+        ((start == -1 && end == -1) || (start in 0..text.length && end in start..text.length)) &&
+        CorrectionGrammar.validUtf16(text)
+
+    companion object {
+        const val LIMIT = 32768
+        fun read(ic: InputConnection): VoiceDocument? {
+            val extracted = runCatching {
+                val e = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = LIMIT }, 0)
+                if (e?.text == null || e.partialStartOffset != -1) null else {
+                    val value = e.text.toString()
+                    VoiceDocument(value, e.startOffset, e.selectionStart, e.selectionEnd,
+                        e.startOffset == 0 && value.length < LIMIT).takeIf { it.valid() }
+                }
+            }.getOrNull()
+            if (extracted != null) return extracted
+            if (Build.VERSION.SDK_INT >= 31) runCatching {
+                val w = ic.getSurroundingText(LIMIT / 2, LIMIT / 2, 0) ?: return@runCatching null
+                VoiceDocument(w.text.toString(), w.offset, w.selectionStart, w.selectionEnd, false).takeIf { it.valid() }
+            }.getOrNull()?.let { return it }
+            // Do not manufacture an absolute offset. Only an existing exact selection may be committed.
+            val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull() ?: return null
+            return VoiceDocument(selected, 0, 0, selected.length, false, selectionOnly = true)
+                .takeIf { selected.isNotEmpty() && it.valid() }
+        }
+    }
+}
+
+internal data class VoicePatch(val before: VoiceDocument, val at: Int, val old: String, val value: String) {
+    val end get() = at + old.length
+    val after get() = before.copy(text = before.text.replaceRange(at, end, value),
+        start = at + value.length, end = at + value.length)
+    fun inverse() = VoicePatch(after, at, value, old)
+}
+
+/** Android offers no compare-and-swap. Re-read inside the batch, including after setSelection;
+ * a successful IPC alone is not proof that the host selected or changed anything. */
+internal class VoiceEditor(
+    val read: () -> VoiceDocument?, private val bound: () -> Boolean,
+    private val select: (Int, Int) -> Boolean, private val commit: (String) -> Boolean,
+    private val batch: (() -> Boolean) -> Boolean = { it() }
+) {
+    fun replace(p: VoicePatch): Boolean = runCatching {
+        val d = p.before
+        if (!d.valid() || p.at !in 0..d.text.length || !d.text.startsWith(p.old, p.at) ||
+            !p.after.valid() || !bound()) return false
+        val chosen = d.copy(start = p.at, end = p.end)
+        batch {
+            if (!bound() || read() != d || !bound()) return@batch false
+            if (d.selectionOnly && chosen != d) return@batch false
+            if (chosen != d && !select(d.offset + p.at, d.offset + p.end)) return@batch false
+            var committed = false
+            try {
+                if (!bound() || read() != chosen || !bound()) return@batch false
+                committed = commit(p.value)
+                committed && bound() && (d.selectionOnly || read() == p.after) && bound()
+            } finally {
+                if (!committed && chosen != d && bound() && d.start >= 0 && read() == chosen && bound()) {
+                    select(d.offset + d.start, d.offset + d.end)
+                }
+            }
+        }
+    }.getOrDefault(false)
+
+    companion object {
+        fun android(ic: InputConnection, bound: () -> Boolean) = VoiceEditor(
+            { if (bound()) VoiceDocument.read(ic) else null }, bound, ic::setSelection,
+            { ic.commitText(it, 1) }, { work -> ic.tryBatch { work() } }
+        )
+    }
+}
+
+internal sealed interface VoiceResult {
+    data class Insert(val text: String, val undoText: String? = null) : VoiceResult
+    data class Edit(val patch: VoicePatch, val undo: Boolean = false) : VoiceResult
+    enum class FollowUp { ORDINAL, CONFIRM_WINDOW }
+    data class Hold(val reason: String, val draft: String, val followUp: FollowUp? = null) : VoiceResult
+}
+
+/** Ground explicit commands locally. Ordinals count non-blank paragraphs or literal matches,
+ * never UTF-16 indices supplied by a model. */
+internal object DocumentSpeech {
+    private val ordinal = Regex("^第([一二三四五六七八九十]|[1-9][0-9]?)(段|处|个|次)(?:出现)?(?:里面的|里的|中的|里面|里|中|的)?[，, ]*")
+    private val verb = Regex("改成|改为|改到|换成|替换为|替换成|(?<=点)改(?=[一二三四五六七八九十两0-9])")
+    private val prefix = Regex("^(?:请|麻烦|帮我|我要|我想|修改|改一下|改中间的|改中间|改(?=第)|把|将|文档中间的|中间的|文中|原文中|刚才的|不对)+(?:[，, ]*把)?")
+    private val reported = Regex("他说|她说|有人说|例如|比如|如果|假如|不要|别把|是否|听写[，,]|[？?]")
+    private val time = Regex("(?:上午|下午|晚上|中午|早上)?[0-9零一二三四五六七八九十两]{1,3}(?:点(?:半|[0-9一二三四五六七八九十]+分)?|[:：][0-9]{2})")
+    private val fields = mapOf("地点" to "地点|地址|场地", "地址" to "地点|地址", "联系人" to "联系人|负责人", "负责人" to "联系人|负责人")
+    private fun unquote(s: String) = s.trim(' ', '，', ',').removeSurrounding("“", "”").removeSurrounding("「", "」").removeSurrounding("\"")
+
+    fun resolve(raw: String, doc: VoiceDocument?, confirmedWindow: Boolean = false): VoiceResult? {
+        val line = CorrectionGrammar.clean(raw)
+        if (VoiceSemantics.literal(raw) || reported.containsMatchIn(line)) return null
+        val normalized = line.replaceFirst(prefix, "").removePrefix("那个").removePrefix("那句").removePrefix("那处")
+        val deletion = normalized.startsWith("删除") || normalized.startsWith("删掉")
+        val parts = if (deletion) listOf(normalized.drop(2), "") else verb.split(normalized, 2)
+        if (parts.size != 2 || (!deletion && parts[1].isBlank())) return null
+        var anchor = unquote(parts[0])
+        val value = unquote(parts[1])
+        if (anchor.any { it in "，,。；！\n" } || value.contains("然后") || value.contains("再把") || verb.containsMatchIn(value)) return null
+        val position = ordinal.find(anchor)
+        val index = position?.groupValues?.get(1)?.let { it.toIntOrNull() ?: ("一二三四五六七八九十".indexOf(it) + 1) }
+        val paragraph = position?.groupValues?.get(2) == "段"
+        val last = anchor.startsWith("最后一处") || anchor.startsWith("最后一个")
+        if (position != null) anchor = unquote(anchor.drop(position.value.length))
+        if (last) anchor = unquote(anchor.drop(4).removePrefix("的"))
+        val explicit = normalized != line || deletion || position != null || last || time.matches(anchor)
+        if (!explicit && (anchor.isBlank() || doc?.text?.contains(anchor) != true)) return null
+        fun hold(reason: String) = VoiceResult.Hold(reason, raw)
+        val d = doc ?: return hold("读不到原文，可选中目标重说，或继续听写")
+        if (!d.complete && !d.selected && (paragraph || index != null || last)) return hold("未读到完整文档，无法核对顺序，请说原词")
+        var from = if (d.selected) d.start else 0
+        var until = if (d.selected) d.end else d.text.length
+        if (paragraph) {
+            val row = Regex("[^\r\n]+").findAll(d.text.substring(from, until)).filterNot { it.value.isBlank() }
+                .elementAtOrNull(index!! - 1) ?: return hold("可读范围内没有这一段")
+            from += row.range.first
+            until = from + row.value.length
+        }
+        val body = d.text.substring(from, until)
+        val ranges = when {
+            anchor.isBlank() && paragraph -> listOf(body.indices)
+            anchor.isBlank() -> return hold("请说出要改的原词")
+            anchor.removeSuffix("时间").removeSuffix("的") in setOf("", "会议", "开会", "集合", "出发") &&
+                anchor.endsWith("时间") -> time.findAll(body).filter { match ->
+                val cue = anchor.removeSuffix("时间").removeSuffix("的")
+                val left = body.lastIndexOfAny(charArrayOf('。', '！', '；', '，', '\n'), match.range.first) + 1
+                val right = body.indexOfAny(charArrayOf('。', '！', '；', '，', '\n'), match.range.last)
+                val clause = body.substring(left, if (right < 0) body.length else right)
+                cue.isEmpty() || clause.contains(cue) || (cue in listOf("会议", "开会") &&
+                    (clause.contains("会议") || clause.contains("开会")))
+            }.map { match ->
+                val skip = if (value.startsWith("中午") || value.firstOrNull() in "上下午早晚".toList()) 0 else match.value.takeWhile { it in "上下午早晚中" }.length
+                match.range.first + skip..match.range.last
+            }.toList()
+            anchor in fields -> Regex("(?:" + fields.getValue(anchor) + ")[：:是 ]+([^，。；\\s]+)").findAll(body).map { it.groups[1]!!.range }.toList()
+            else -> body.indices.filter { body.startsWith(anchor, it) }.map { it until it + anchor.length }
+        }
+        val range = when {
+            last -> ranges.lastOrNull()
+            !paragraph && index != null -> ranges.getOrNull(index - 1)
+            ranges.size > 1 -> return VoiceResult.Hold("找到 "+ranges.size+" 处「"+anchor+"」，请说第几处或第几段", raw, VoiceResult.FollowUp.ORDINAL)
+            else -> ranges.singleOrNull()
+        } ?: return hold(if (d.complete) "没找到对应原文，请补充原词或段落" else "只能读取部分原文，未找到目标，可选中原词重说")
+        val old = body.substring(range)
+        if (d.selectionOnly && old != body) return hold("只能读取选区，请直接选中原词")
+        if (!d.complete && !d.selected && !confirmedWindow) return VoiceResult.Hold(
+            "仅可见局部，修改「" + old.take(20) + "」？说确认或继续听写", raw, VoiceResult.FollowUp.CONFIRM_WINDOW)
+        if (old.length > CORRECTION_LIMIT || value.length > CORRECTION_LIMIT || old == value ||
+            (!d.selected && old.length == d.text.length)) return hold("请指定更小的修改范围")
+        return VoiceResult.Edit(VoicePatch(d, from + range.first, old, value))
+    }
+}

@@ -158,7 +158,8 @@ data class UndoSnapshot(
     val replacedOriginalText: String,
     val insertedTextLength: Int,
     val isClearAllSnapshot: Boolean = false,
-    val restoredSelectionEnd: Int? = null
+    val restoredSelectionEnd: Int? = null,
+    val verifiedVoiceOnly: Boolean = false
 )
 
 data class EnterActionInfo(
@@ -192,7 +193,6 @@ data class InitialKeyboardResolution(
 
 data class ImeUiState(
     val voicePhase: VoicePhase = VoicePhase.Idle,
-    val continuous: ContinuousUi? = null,
     val tabMode: KeyboardTabMode = KeyboardTabMode.VOICE,
     val inputSessionToken: Int = 0,
     val voiceSubPanel: VoiceSubPanel = VoiceSubPanel.NONE,

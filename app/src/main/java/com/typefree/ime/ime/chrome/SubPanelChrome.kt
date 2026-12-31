@@ -646,6 +646,27 @@ fun ErrorContextBanner(
     onDismiss: () -> Unit
 ) {
     val palette = LocalTypeFreeKeyboardPalette.current
+    // Recoverable dictation is not an API error. Keep the microphone exposed below this line.
+    if (error.recoveryText.isNotEmpty()) {
+        val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+        Row(Modifier.fillMaxWidth().background(palette.keyboardCanvas).padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(error.message, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    color = palette.keyTextPrimary, fontSize = 12.sp)
+                SelectionContainer {
+                    Text(error.recoveryText, modifier = Modifier.heightIn(max = 18.dp).verticalScroll(rememberScrollState()),
+                        color = palette.keyTextMuted, fontSize = 12.sp)
+                }
+            }
+            Text(tr("复制", "Copy", "複製"), color = palette.panelAccentSolid, fontSize = 13.sp,
+                modifier = Modifier.clickable { clipboard.setText(androidx.compose.ui.text.AnnotatedString(error.recoveryText)) }
+                    .padding(8.dp))
+            Icon(TypeFreeIcons.Close, contentDescription = tr("关闭提示", "Dismiss", "關閉提示"),
+                tint = palette.keyTextMuted, modifier = Modifier.size(36.dp).clickable(onClick = onDismiss).padding(8.dp))
+        }
+        return
+    }
     val diagTagMatch = ERROR_DIAG_TAG_REGEX.find(error.message)
     val mainErrorText = if (diagTagMatch != null) {
         error.message.substring(0, diagTagMatch.range.first).trimEnd()
@@ -676,15 +697,6 @@ fun ErrorContextBanner(
                 maxLines = if (error.needsMicPermission) 1 else 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (error.recoveryText.isNotEmpty()) {
-                SelectionContainer {
-                    Text(
-                        text = "写入前的口述：" + error.recoveryText,
-                        modifier = Modifier.heightIn(max = 72.dp).verticalScroll(rememberScrollState()),
-                        color = palette.keyTextMuted, fontSize = 12.sp
-                    )
-                }
-            }
             if (diagTagText.isNotEmpty()) {
                 Text(
                     text = diagTagText,

@@ -188,7 +188,6 @@ fun SpeakToEditPanel(
                         val resolvedChips = remember(settings.aiActionPresets, settings.translationTargets, appLang) {
                             ImeLogic.resolveQuickEditChips(settings, appLang)
                         }
-                        if (!isBusy) com.typefree.ime.ime.ContinuousButton(uiState, onAction, Modifier)
                         if (onAskAiSelection != null) {
                             val askIndigo = Color(0xFF6366F1)
                             val askFg = if (palette.isDark) Color(0xFFA5B4FC) else Color(0xFF4F46E5)

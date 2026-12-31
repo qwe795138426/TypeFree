@@ -449,6 +449,7 @@ class AiPipelineEngine(
         attitudeInstruction: String = "",
         editorDraft: String = "",
         targetPackage: String = "",
+        routeSpeech: Boolean = false,
         onStageChanged: (PipelineStage) -> Unit = {}
     ): Result<PipelineExecutionResult> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
@@ -519,6 +520,7 @@ class AiPipelineEngine(
                     editorDraft = editorDraft,
                     targetPackage = targetPackage,
                     startMs = startMs,
+                    routeSpeech = routeSpeech,
                     onStageChanged = onStageChanged
                 )
             }
@@ -607,7 +609,8 @@ class AiPipelineEngine(
                     val sttBadge = resolveCloudSttDisplayBadge(sttCfg)
 
                     // If Speak-to-Edit / Help-me-write / Translate is active, LLM MUST run
-                    if (!settings.llmConfig.enabled && !requiresGenerativeLlm) {
+                    if (!requiresGenerativeLlm && (!settings.llmConfig.enabled ||
+                        (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript)))) {
                         val elapsed = (System.currentTimeMillis() - startMs) + if (usedLiveStream) sttTailWaitMs else 0L
                         val directLabel = if (sttCfg.protocol == SttProtocol.GEMINI_LIVE_WS) {
                             "Gemini Live 智能流式"
@@ -815,7 +818,7 @@ class AiPipelineEngine(
                     }
 
                     onStageChanged(PipelineStage.MULTIMODAL_PROCESSING)
-                    val prompt = PromptBuilder.buildMultimodalDirectPrompt(
+                    val prompt = if (routeSpeech) PromptBuilder.CONTINUOUS_TRANSCRIPTION else PromptBuilder.buildMultimodalDirectPrompt(
                         intentMode = effectiveIntent,
                         selectedText = selectedText,
                         translateTargetLanguage = translateTargetLanguage,
@@ -875,7 +878,7 @@ class AiPipelineEngine(
                     }
 
                     val elapsed = System.currentTimeMillis() - startMs
-                    val rawSummary = when (effectiveIntent) {
+                    val rawSummary = if (routeSpeech) output else when (effectiveIntent) {
                         VoiceIntentMode.SPEAK_TO_EDIT -> "[多模态语音改写指令]"
                         VoiceIntentMode.HELP_ME_WRITE -> "[多模态帮我写需求]"
                         VoiceIntentMode.TRANSLATE -> "[多模态直译 → $translateTargetLanguage]"
@@ -919,6 +922,7 @@ class AiPipelineEngine(
         editorDraft: String,
         targetPackage: String = "",
         startMs: Long,
+        routeSpeech: Boolean,
         onStageChanged: (PipelineStage) -> Unit
     ): Result<PipelineExecutionResult> {
         var asrUsedLocal = plan.asr is AsrRoute.Local
@@ -1024,7 +1028,8 @@ class AiPipelineEngine(
             }
         }
 
-        return when (val textRoute = plan.text) {
+        val route = if (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript)) TextRoute.RawPassthrough else plan.text
+        return when (val textRoute = route) {
             is TextRoute.RawPassthrough -> {
                 val elapsed = (System.currentTimeMillis() - startMs) + if (usedLiveStream) sttTailWaitMs else 0L
                 val metrics = if (asrUsedLocal) formatLocalMetricsSummary(includeSlmMetrics = false) else ""
