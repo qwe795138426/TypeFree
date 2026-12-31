@@ -148,6 +148,41 @@ class ReadingVoiceTest {
         }
     }
 
+    private suspend fun assertPreviewOnly(output: String) {
+        Preview(snapshot(Source.SHARE, facts)).use { p ->
+            p.final(example)
+            p.reply = output
+            assertEquals(output, p.generate())
+            assertEquals("automatic writes", emptyList<String>(), p.clips)
+            assertNull(p.app.clipboardCopiedText)
+            val request = p.requests.single()
+            assertNotNull(request.countWarning)
+            assertFalse(request.deliver(true, false) { fail() })
+            assertTrue(request.deliver(true, true, p.clips::add))
+            assertEquals(listOf(output), p.clips)
+        }
+    }
+
+    @Test fun punctuationCannotDisguiseDuplicatePointsForAutomaticCopy() = runBlocking {
+        assertPreviewOnly("1. 准时到场。\n2. 准时到场！\n3. 记得签到。")
+        assertPreviewOnly("1. 「准时到场」，\n2. （准时 到场）…\n3. 记得签到。")
+    }
+
+    @Test fun punctuationOnlyPointsAreNotCopyableAsNumberedFacts() = runBlocking {
+        assertPreviewOnly("1. ！\n2. ？\n3. …")
+        assertPreviewOnly("1. 周一播种\n2. 　 … ！\n3. 周五记录")
+    }
+
+    @Test fun interiorPunctuationAndDistinctNumbersStillCount() = runBlocking {
+        Preview(snapshot(Source.SHARE, "合成记录：高度 1.2、12，另记第 3 项。")).use { p ->
+            p.final(example)
+            p.reply = "1. 高度1.2。\n2. 高度12。\n3. 3"
+            assertEquals(p.reply, p.generate())
+            assertNull(p.requests.single().countWarning)
+            assertEquals(listOf(p.reply), p.clips)
+        }
+    }
+
     @Test fun listLengthAndDestinationAreIndependentAndNotSticky() = runBlocking {
         for ((i, number) in listOf("一", "两", "三", "四", "五", "六", "七", "八", "九", "十").withIndex()) {
             val size = i + 1

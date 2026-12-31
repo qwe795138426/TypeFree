@@ -79,6 +79,23 @@ class ReadingTest {
         assertEquals(body, sharedText(body, null, null).text)
     }
 
+    @Test fun eachSharedLineMayHaveItsOwnLinkLabel() {
+        val a = "https://example.invalid/a"
+        val b = "https://example.invalid/b"
+        for (card in listOf("链接：$a\n链接：$b", "网页链接: $a\r\n\r\n　分享链接： $b",
+                "【链接】$a\n\u200B文章链接：$b", "$a\r链接：$b")) {
+            assertTrue(card, reject { sharedText(card, null, null) }.hint.contains("正文"))
+        }
+    }
+
+    @Test fun linkLabelsDoNotEraseAnyPartOfRealSharedProse() {
+        val a = "链接：https://example.invalid/a"
+        val b = "网页链接：https://example.invalid/b"
+        for (body in listOf("$a\n正文：周五签到。\n$b", "$a\n$b，周五签到。", "周五签到。\n$a\n$b")) {
+            assertEquals(body, sharedText(body, null, null).text)
+        }
+    }
+
     @Test fun noSilentTruncation() {
         reject { snapshot(Source.SHARE, null) }
         reject { snapshot(Source.SELECTION, " \n") }
