@@ -1419,7 +1419,7 @@ class VoiceController(
                         (!unified || settings == host.repository.settings.value) &&
                         (owner.document?.selectionOnly != true || selectionUnchanged(owner))
                 } }
-                val routed = if (unified && !exec.modeSummary.startsWith("口令展开")) {
+                val planned = if (unified && !exec.modeSummary.startsWith("口令展开")) {
                     speech.route(exec.rawTranscript, exec.finalOutput, owner.document,
                         classify = { query ->
                             if (!stillBound(owner) || privateField() || settings != host.repository.settings.value) null
@@ -1449,8 +1449,12 @@ class VoiceController(
                     cancelRecordingOrProcessing()
                     return
                 }
-                val generated = (routed as? VoiceResult.Edit)?.takeIf { it.generated }?.patch?.value
-                val finalOutput = (routed as? VoiceResult.Insert)?.text ?: generated ?: exec.rawTranscript
+                val preface = (planned as? VoiceResult.Prefaced)?.insertion
+                val routed = (planned as? VoiceResult.Prefaced)?.action ?: planned
+                val edit = routed as? VoiceResult.Edit
+                val generated = edit?.takeIf { it.generated }?.patch?.value
+                val revisedSpeech = edit?.takeIf { it.spokenUndo != null }?.patch?.value
+                val finalOutput = (routed as? VoiceResult.Insert)?.text ?: generated ?: revisedSpeech ?: preface?.value ?: exec.rawTranscript
                 val displayLatencyMs = ImeLogic.resolveSuccessToastElapsedMs(
                     pipelineLatencyMs = exec.latencyMs,
                     recordingDurationMs = durationMs
@@ -1459,7 +1463,7 @@ class VoiceController(
                 val activeComp = activeComposer
                 activeComposer = null
                 val original = owner.document
-                val recoveryDraft = generated ?: (routed as? VoiceResult.Hold)?.draft ?: exec.rawTranscript
+                val recoveryDraft = generated ?: revisedSpeech ?: (routed as? VoiceResult.Hold)?.draft ?: exec.rawTranscript
                 fun recover(reason: String, draft: String = recoveryDraft) {
                     activeVoiceSessionSid = ""
                     host.stateFlow.update { it.copy(voicePhase = VoicePhase.Error(reason, false, false, false,
@@ -1472,6 +1476,34 @@ class VoiceController(
                             editor?.replace(VoicePatch(original, original.start, "", echo).inverse()) != true)) {
                         return recover("请核对实时听写内容，未确认写入时可复制")
                     }
+                }
+                if (preface != null) {
+                    // Only the dictated prefix belongs at the caret. Never combine distant
+                    // changes by replacing the intervening document. Verify both steps.
+                    val inserted = selectionUnchanged(owner) && editor?.replace(preface) == true
+                    if (!checkBinding(owner) || privateField() || owner.token != host.stateFlow.value.inputSessionToken) return
+                    if (!inserted) {
+                        speech.cancelChoice()
+                        return recover("请核对本次口述，未继续操作", preface.value)
+                    }
+                    speech.recorded(preface, true)
+                    host.clearAutoLearnBaseline()
+                }
+                if (routed is VoiceResult.Select) {
+                    val range = routed.range
+                    val selected = selectionUnchanged(owner) && editor?.highlight(range) == true
+                    if (!checkBinding(owner) || privateField() || owner.token != host.stateFlow.value.inputSessionToken) return
+                    if (!selected) return recover("未能核对选区，请检查光标位置", "")
+                    lastSelection = (range.before.offset + range.at)..(range.before.offset + range.end)
+                    speech.selected(routed)
+                    activeVoiceSessionSid = ""
+                    val message = if (routed.restoring) "已还原位置" else "已选中，可说取消选中"
+                    host.stateFlow.update { it.copy(voicePhase = VoicePhase.SuccessToast(message, displayLatencyMs),
+                        rawSelectedText = range.old, textEditSelectedCharCount = range.old.length,
+                        ignoreSelectionForThisTurn = false, streamingPartialPreview = "",
+                        liveWriteStatus = LiveWriteUiStatus.INACTIVE) }
+                    scheduleToastReset()
+                    return
                 }
                 if (routed is VoiceResult.Hold) {
                     recover(routed.reason, routed.draft)
@@ -1489,6 +1521,7 @@ class VoiceController(
                             lastSelection = caret..caret
                             host.stateFlow.update { it.copy(rawSelectedText = "", textEditSelectedCharCount = 0) }
                         }
+                        if (preface != null) return recover("口述已写入，未能核对后续修改，请检查原文", "")
                         return recover(if (generated != null) "请核对选区，未写入时可复制成稿替换原文" else "无法核对修改，请检查原文")
                     }
                     val caret = routed.patch.before.offset + routed.patch.at + routed.patch.value.length

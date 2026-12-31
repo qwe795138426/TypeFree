@@ -75,7 +75,13 @@ internal class VoiceEditor(
     private val verifyTail: (String) -> Boolean = { false },
     private val selectionEnd: () -> Int? = { null }
 ) {
-    fun replace(p: VoicePatch): Boolean = runCatching {
+    fun replace(p: VoicePatch) = apply(p, highlight = false)
+
+    /** An explicit selection is not an edit: never send an identity commitText. */
+    fun highlight(p: VoicePatch) = (p.old.isNotEmpty() || p.before.selected) && p.old == p.value &&
+        !p.before.selectionOnly && apply(p, highlight = true)
+
+    private fun apply(p: VoicePatch, highlight: Boolean): Boolean = runCatching {
         val d = p.before
         if (!d.valid() || p.at !in 0..d.text.length || !d.text.startsWith(p.old, p.at) ||
             !p.after.valid() || !bound()) return false
@@ -88,6 +94,10 @@ internal class VoiceEditor(
             try {
                 if (chosen != d && !select(d.offset + p.at, d.offset + p.end)) return@batch false
                 if (!bound() || read() != chosen || !bound()) return@batch false
+                if (highlight) {
+                    verified = true
+                    return@batch true
+                }
                 accepted = commit(p.value)
                 if (!bound()) return@batch false
                 // Some hosts apply a write despite reporting false, or acknowledge a no-op.
@@ -100,7 +110,12 @@ internal class VoiceEditor(
                     // Undo only our transient selection when readback disappears. Restoring
                     // a caret cannot delete text. Never chase a different visible selection.
                     val lostWindow = (!accepted && live == null) || (live?.selectionOnly == true && live.text == p.old)
-                    if ((live == chosen || (lostWindow && (chosen != d || selectionEnd() != null))) && bound()) {
+                    // A concurrent change outside our exact range invalidates the operation
+                    // but must not leave our temporary highlight armed for the next keystroke.
+                    val sameRange = chosen != d && live != null && !live.selectionOnly && live.selected &&
+                        live.offset + live.start == d.offset + p.at && live.offset + live.end == d.offset + p.end &&
+                        live.text.substring(live.start, live.end) == p.old
+                    if ((live == chosen || sameRange || (lostWindow && (chosen != d || selectionEnd() != null))) && bound()) {
                         val caret = when {
                             d.selectionOnly -> selectionEnd()
                             d.start < 0 -> d.offset + p.end
@@ -125,10 +140,12 @@ internal class VoiceEditor(
 
 internal sealed interface VoiceResult {
     data class Insert(val text: String, val undoText: String? = null) : VoiceResult
+    data class Select(val range: VoicePatch, val restoring: Boolean = false) : VoiceResult
+    data class Prefaced(val insertion: VoicePatch, val action: VoiceResult) : VoiceResult
     data class Edit(val patch: VoicePatch, val undo: Boolean = false, val generated: Boolean = false,
         val spokenUndo: String? = null) : VoiceResult
     data class Hold(val reason: String, val draft: String, val choices: List<VoicePatch> = emptyList(),
-        val mixedSpeech: Boolean = false) : VoiceResult
+        val mixedSpeech: Boolean = false, val selecting: Boolean = false) : VoiceResult
 }
 
 /** Ground explicit commands locally. Ordinals count non-blank paragraphs or literal matches,

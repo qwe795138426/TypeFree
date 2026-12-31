@@ -8,6 +8,16 @@ import kotlinx.coroutines.withTimeoutOrNull
  * supplied as prior speech. A new recording never inherits a recognizer's cumulative prefix. */
 internal class UnifiedSpeech {
     private var undo: VoicePatch? = null
+    private var undoSelection: VoicePatch? = null
+
+    fun selected(action: VoiceResult.Select) {
+        val range = action.range
+        val doc = range.before
+        val at = doc.start.takeIf { it >= 0 } ?: range.end
+        val old = if (doc.selected) doc.text.substring(doc.start, doc.end) else ""
+        undoSelection = if (action.restoring) null else
+            VoicePatch(doc.copy(start = range.at, end = range.end), at, old, old)
+    }
     private var speech: VoicePatch? = null
     // Absolute within the verified window. A sentence request may not cross an ASR
     // final merely because the preceding turn lacked Chinese punctuation.
@@ -22,6 +32,7 @@ internal class UnifiedSpeech {
     }
 
     fun recorded(p: VoicePatch, spoken: Boolean, undoText: String? = null) {
+        undoSelection = null
         val previous = speech
         lastTurnStart = if (spoken) p.at else lastTurnStart?.let { start ->
             when {
@@ -45,7 +56,7 @@ internal class UnifiedSpeech {
     }
 
     fun undoFor(doc: VoiceDocument?) = undo?.takeIf { it.before == doc }
-    fun forget() { undo = null; speech = null; lastTurnStart = null; cancelChoice() }
+    fun forget() { undo = null; undoSelection = null; speech = null; lastTurnStart = null; cancelChoice() }
 
     suspend fun route(
         raw: String, normal: String, doc: VoiceDocument?,
@@ -60,6 +71,12 @@ internal class UnifiedSpeech {
         clarification = null
         expiredAnswer = false
         fun hold(reason: String) = VoiceResult.Hold(reason, raw)
+        if (line == "取消选中" || line == "取消选择" || (line in undoWords && undoSelection != null)) {
+            val previous = undoSelection
+            undoSelection = null
+            if (previous == null || previous.before != doc) return VoiceResult.Hold("选区已变化，无法还原位置", "")
+            return VoiceResult.Select(previous, restoring = true)
+        }
         if (line in undoWords) return undoFor(doc)?.let { VoiceResult.Edit(it, true) }
             ?: hold("没有可核对的上一步，原文未动")
         if (VoiceSemantics.literal(raw)) return VoiceResult.Insert(raw.removePrefix("听写，").removePrefix("听写,"))
@@ -79,16 +96,21 @@ internal class UnifiedSpeech {
                     choices.singleOrNull { row != null && it.at in row.range && it.end <= row.range.last + 1 }
                 } else choices.getOrNull(n - 1)
             } ?: return retry("请说第几处，共 " + choices.size + " 处")
+            if (pending.selecting) return VoiceResult.Select(chosen)
             if (chosen.old == chosen.value) return hold("原文已是这个内容")
             return VoiceResult.Edit(chosen, spokenUndo = pending.draft.takeIf { pending.mixedSpeech })
         }
-        BoundarySpeech.resolve(raw, doc)?.let {
-            if (it is VoiceResult.Hold && it.choices.isNotEmpty()) clarification = it
-            return it
+        // A transformation such as “把刚才那段改成通知” names the material,
+        // not a paragraph whose literal topic is “刚才”.
+        val target = transform.matchEntire(line)?.groupValues?.get(1)
+        val local = if (target != null) null else DocumentLocator.resolve(raw, doc) ?: BoundarySpeech.resolve(raw, doc)
+        if (local != null) {
+            val result = (local as? VoiceResult.Prefaced)?.action ?: local
+            if (result is VoiceResult.Hold && result.choices.isNotEmpty()) clarification = result
+            return local
         }
         // Resolve a deictic writing request before literal “把 X 改成 Y” or the text-only
         // classifier. The classifier never sees a selection and cannot identify this source.
-        val target = transform.matchEntire(line)?.groupValues?.get(1)
         val writing = WritingIntent.request(raw)
         val selectionBrief = target != null || standaloneTransform.matches(line)
         val compose = selectionBrief || writing?.replace == true
@@ -205,7 +227,8 @@ internal class UnifiedSpeech {
         private val reported = Regex("如果|例如|比如|假如|他说|她说|[？?]")
         private val repeated = Regex("(.{1,12})[，,。！! ]*\\1")
         fun preserveRaw(raw: String) = CorrectionGrammar.clean(raw) in undoWords || VoiceSemantics.literal(raw) ||
-            BoundarySpeech.preserve(raw) || transform.matches(CorrectionGrammar.clean(raw)) ||
+            CorrectionGrammar.clean(raw) == "取消选择" ||
+            DocumentLocator.preserve(raw) || BoundarySpeech.preserve(raw) || transform.matches(CorrectionGrammar.clean(raw)) ||
             standaloneTransform.matches(CorrectionGrammar.clean(raw)) || selectionRequest.containsMatchIn(raw) || raw.contains("点改") ||
             hints.containsMatchIn(raw) || explicitEdit.containsMatchIn(raw) || repeated.containsMatchIn(raw) || WritingIntent.request(raw) != null
     }
