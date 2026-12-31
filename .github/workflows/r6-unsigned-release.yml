@@ -1,0 +1,99 @@
+name: Personal Standard Release (unsigned verification)
+
+on:
+  push:
+    branches: [ci/r6-411-release-a21ba19]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'qwe795138426/TypeFree' && github.repository_id == '1504386601' &&
+      github.repository_owner == 'qwe795138426' && !github.event.repository.private &&
+      github.ref == 'refs/heads/ci/r6-411-release-a21ba19' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      PRODUCT: a21ba19f9cf2333212cafcdae32bd4ec8ebe2f05
+      TREE: 5869e690daa34af5c6ea08302a03723e3a8aad9b
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT }}
+          persist-credentials: false
+      - name: Check exact source and public build inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test -z "$(git status --porcelain)"
+          test ! -e local_private && test ! -e keystore.properties
+          test -z "$(git ls-files '*.jks' '*.keystore' 'app/src/xiaohe/assets/**' '*/flypy_dict.tsv' '*/flypy_dz.tsv')"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android and public native dependencies
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          bash rime/src/main/cpp/fetch_librime_deps.sh
+          bash scripts/fetch_offline_deps.sh
+      - name: Build Standard Release with R8 and native modules, without debug signing fallback
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/unsigned.gradle" <<'GRADLE'
+          gradle.beforeProject { p ->
+              if (p.path == ':app') {
+                  p.pluginManager.withPlugin('com.android.application') {
+                      p.extensions.getByName('androidComponents').finalizeDsl({ dsl ->
+                          def release = dsl.buildTypes.getByName('release')
+                          assert release.minifyEnabled && release.shrinkResources
+                          release.signingConfig = null
+                      } as org.gradle.api.Action)
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --max-workers=2 --stacktrace -I "$RUNNER_TEMP/unsigned.gradle" \
+            -PusePrivateDict=false :app:assembleStandardRelease
+          test -s app/build/outputs/mapping/standardRelease/mapping.txt
+      - name: Verify unsigned APK contents and bind product identity
+        run: |
+          set -euo pipefail
+          outputs=(app/build/outputs/apk/standard/release/*.apk)
+          test "${#outputs[@]}" = 1 && test -s "${outputs[0]}"
+          [[ ${outputs[0]} == *-unsigned.apk ]]
+          mkdir evidence
+          apk=evidence/TypeFree-standard-release-unsigned.apk
+          cp "${outputs[0]}" "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          test -x "$tools/apksigner"
+          if "$tools/apksigner" verify "$apk"; then echo 'Unexpected signed APK'; exit 1; fi
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.typefree.ime' versionCode='192' versionName='4.1.1'" "$RUNNER_TEMP/badging"
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"
+          for lib in rime rime_jni typefree_slm_jni; do
+            grep -Fx "lib/arm64-v8a/lib${lib}.so" "$RUNNER_TEMP/entries"
+          done
+          grep -Fx 'assets/rime/typefree-zh-hans-lt.gram' "$RUNNER_TEMP/entries"
+          if grep -Ei '(^|/)(flypy_.*|flypy\..*|flypydz\..*)$|^META-INF/.*\.(RSA|EC|DSA|SF)$' "$RUNNER_TEMP/entries"; then exit 1; fi
+          if LC_ALL=C grep -aFq 'APK Sig Block 42' "$apk"; then exit 1; fi
+          git diff --exit-code --quiet HEAD --
+          cd evidence
+          sha256sum *.apk > SHA256SUMS
+          printf 'product=%s\ntree=%s\nworkflow=%s\nrun=%s/%s\nvariant=standardRelease\nprivateDict=false\nsigned=false\n' \
+            "$PRODUCT" "$TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > receipt.txt
+          stat -c 'bytes=%s' *.apk >> receipt.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standard-release-unsigned-a21ba19
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 1
