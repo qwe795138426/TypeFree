@@ -103,7 +103,8 @@ internal class UnifiedSpeech {
         // A transformation such as “把刚才那段改成通知” names the material,
         // not a paragraph whose literal topic is “刚才”.
         val target = transform.matchEntire(line)?.groupValues?.get(1)
-        val local = if (target != null) null else DocumentLocator.resolve(raw, doc) ?: BoundarySpeech.resolve(raw, doc)
+        val local = if (target != null) null else DocumentLocator.resolve(raw, doc) ?:
+            BoundarySpeech.resolve(raw, doc) { if (speech?.after == doc) lastTurn(doc, sentenceOnly = true) else null }
         if (local != null) {
             val result = (local as? VoiceResult.Prefaced)?.action ?: local
             if (result is VoiceResult.Hold) {

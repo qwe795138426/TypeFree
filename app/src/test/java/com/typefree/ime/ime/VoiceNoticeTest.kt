@@ -7,6 +7,7 @@ import com.google.gson.Gson
 import com.typefree.ime.data.PipelineMode
 import com.typefree.ime.data.VoiceIntentMode
 import com.typefree.ime.network.AiPipelineEngine
+import com.typefree.ime.network.asr.LiveTranscript
 import com.typefree.ime.v350.V350HelpWriteAndAskAiLoopTest.FullSimulatedImeHost
 import com.typefree.ime.v350.V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection
 import kotlinx.coroutines.runBlocking
@@ -27,6 +28,8 @@ class VoiceNoticeTest {
         const val SOURCE = "下午 3 点到 4 点开会。"
         const val COMMAND = "把刚才那句话转成一个会议通知。"
         const val NOTICE = "会议通知：请大家于下午 3 点到 4 点参加会议。"
+        const val COMMA_TEXT = "行，我知道了。"
+        const val COMMA_COMMAND = "把逗号删掉"
     }
 
     private class Editor(text: String) : SimulatedEditorInputConnection(text) {
@@ -97,23 +100,151 @@ class VoiceNoticeTest {
                 voiceSubPanel = VoiceSubPanel.SPEAK_TO_EDIT, rawSelectedText = host.readSelectedTextSafely(),
                 textEditSelectedCharCount = kotlin.math.abs(end - start))
         }
-        suspend fun say(raw: String = COMMAND, freeze: Boolean = false) {
+        suspend fun say(raw: String = COMMAND, freeze: Boolean = false, liveWrite: Boolean = false,
+                        streamedPrefix: String = "", beforeFinal: () -> Unit = {}) {
             val owner = voice.beginRecordingGeneration()
             voice.prepareSpeech(owner, host.readSelectedTextSafely())
-            if (freeze) {
+            if (freeze || liveWrite) {
                 val live = StreamingComposer(InputConnectionEditorBridge { host.currentInputConnection() })
                 live.startSession(ic.cursorStart)
                 VoiceController::class.java.getDeclaredField("activeComposer").apply { isAccessible = true }.set(voice, live)
-                ic.cursorStart = 0
-                ic.cursorEnd = 0
-                voice.onSelectionUpdated(SOURCE.length, SOURCE.length, 0, 0, -1, -1)
-                assertTrue(live.wasFrozenDuringSession)
+                if (streamedPrefix.isNotEmpty()) live.onTranscriptUpdate(LiveTranscript(finalized = streamedPrefix), forceFlush = true)
+                if (freeze) {
+                    ic.cursorStart = 0
+                    ic.cursorEnd = 0
+                    voice.onSelectionUpdated(SOURCE.length, SOURCE.length, 0, 0, -1, -1)
+                    assertTrue(live.wasFrozenDuringSession)
+                }
             }
+            beforeFinal()
             voice.executeVoicePipelineOnWav(owner, File("not-a-recording.wav"), 1000, preTranscribedText = raw)
         }
         val phase get() = host.stateFlow.value.voicePhase
         val fallback get() = (phase as VoicePhase.Error).recoveryText
         override fun close() = host.dispose()
+    }
+
+    @Test fun twoIndependentFinalsTreatTheSecondAsDeletionNotDictation() = runBlocking {
+        for (live in listOf(false, true)) Session("").use { f ->
+            f.reply = COMMA_TEXT
+            f.say(COMMA_TEXT)
+            assertEquals(COMMA_TEXT, f.ic.currentText())
+            val before = f.requests.size
+            f.reply = COMMA_COMMAND + "。"
+            f.say(COMMA_COMMAND, liveWrite = live)
+            assertEquals("second mic final (live=$live)", "行我知道了。", f.ic.currentText())
+            assertEquals("deletion is local, not a prompt", before, f.requests.size)
+            assertEquals("commitText('')", f.ic.actionsHistory.last())
+            assertFalse(f.ic.actionsHistory.any { it.contains(COMMA_COMMAND) })
+            f.say("撤销")
+            assertEquals(COMMA_TEXT, f.ic.currentText())
+        }
+    }
+
+    @Test fun mixedFinalKeepsItsOriginalSentenceBoundaryOrLackOfOne() = runBlocking {
+        for ((separator, ending) in listOf("" to "", "" to "。", "。" to "。")) Session("").use { f ->
+            val raw = "行，我知道了$separator$COMMA_COMMAND$ending"
+            f.reply = raw
+            f.say(raw)
+            assertEquals("same final separator='$separator'", "行我知道了$separator", f.ic.currentText())
+            assertEquals(1, f.ic.commits)
+            assertTrue(f.requests.isEmpty())
+            f.say("撤销")
+            assertEquals("行，我知道了$separator", f.ic.currentText())
+        }
+    }
+
+    @Test fun unpunctuatedTailIsRemovedInLiveWriteToo() = runBlocking {
+        Session("").use { f ->
+            val raw = "收到,明天再聊吧把逗号去掉。"
+            f.reply = raw
+            f.say(raw, liveWrite = true, streamedPrefix = "收到,明天再聊吧")
+            assertEquals("收到明天再聊吧", f.ic.currentText())
+            assertFalse(f.ic.actionsHistory.any { it.contains("把逗号去掉") })
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun focusedExistingDocumentEditsOnlyTheCurrentSentenceMark() = runBlocking {
+        val preceding = "说明，先看这里。🙂"
+        Session(preceding + COMMA_TEXT).use { f ->
+            f.reply = "删掉逗号"
+            f.say("删掉逗号")
+            assertEquals(preceding + "行我知道了。", f.ic.currentText())
+            assertEquals(1, f.ic.commits)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun namedSentenceStopDoesNotMatchTheDecimalPoint() = runBlocking {
+        Session("参数是3.5。").use { f ->
+            f.reply = "把句号去掉"
+            f.say("把句号去掉")
+            assertEquals("参数是3.5", f.ic.currentText())
+            assertEquals(1, f.ic.commits)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun commaInSameSentenceHasToBeChosenWhenThereAreTwo() = runBlocking {
+        Session("🙂好，我知道了,先休息。").use { f ->
+            val original = f.ic.currentText()
+            f.reply = COMMA_COMMAND
+            f.say(COMMA_COMMAND)
+            assertEquals(original, f.ic.currentText())
+            assertEquals(0, f.ic.commits)
+            assertTrue((f.phase as VoicePhase.Error).message.contains("第几处"))
+            f.say("第二处")
+            assertEquals("🙂好，我知道了先休息。", f.ic.currentText())
+            assertEquals(1, f.ic.commits)
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun mixedAmbiguityWaitsBeforeWritingAndUndoRestoresOnlyTheDictation() = runBlocking {
+        val text = "好，我听到了，也记住了"
+        Session("").use { f ->
+            f.reply = text + COMMA_COMMAND
+            f.say(text + COMMA_COMMAND)
+            assertTrue(f.ic.actionsHistory.isEmpty())
+            assertTrue((f.phase as VoicePhase.Error).message.contains("第几处"))
+            f.say("第二处")
+            assertEquals("好，我听到了也记住了", f.ic.currentText())
+            assertEquals(1, f.ic.commits)
+            f.say("撤销")
+            assertEquals(text, f.ic.currentText())
+            assertTrue(f.requests.isEmpty())
+        }
+    }
+
+    @Test fun noMatchingMarkOrAnEditedSnapshotNeverWritesTheInstruction() = runBlocking {
+        Session("好、我知道了。🙂").use { f ->
+            f.reply = COMMA_COMMAND
+            f.say(COMMA_COMMAND)
+            assertEquals("好、我知道了。🙂", f.ic.currentText())
+            assertTrue(f.ic.actionsHistory.isEmpty() && f.requests.isEmpty())
+        }
+        Session(COMMA_TEXT).use { f ->
+            f.reply = COMMA_COMMAND
+            f.say(COMMA_COMMAND, beforeFinal = { f.ic.textBuffer.setCharAt(0, '好') })
+            assertEquals("好，我知道了。", f.ic.currentText())
+            assertTrue(f.ic.actionsHistory.isEmpty() && f.requests.isEmpty())
+        }
+    }
+
+    @Test fun ordinaryDescriptionsAndAttributedOrExplicitlyLiteralCommandsStayText() = runBlocking {
+        for (line in listOf("我是说，标点工具可以把逗号删掉。", "他想了想，最后决定了把逗号删掉。", "开完会，大家商量了把逗号删掉。",
+            "“把逗号删掉。”", "他原话是：把逗号删掉。", "不要把逗号删掉。", "把逗号删掉以后再读一遍。")) {
+            Session(COMMA_TEXT).use { f ->
+                f.reply = line
+                f.say(line)
+                assertEquals(line, COMMA_TEXT + line, f.ic.currentText())
+            }
+        }
+        Session(COMMA_TEXT).use { f ->
+            f.say("听写，$COMMA_COMMAND。")
+            assertEquals(COMMA_TEXT + COMMA_COMMAND + "。", f.ic.currentText())
+        }
     }
 
     @Test fun micMixedPunctuationKeepsParticleAndDiscardsCommand() = runBlocking {

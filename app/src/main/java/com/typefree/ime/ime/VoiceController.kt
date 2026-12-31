@@ -1313,13 +1313,17 @@ class VoiceController(
                 composer.cancelSession(rollbackWrittenText = true)
                 activeComposer = null
             } else {
-                // Flush the raw tail now, but leave the one final (including SMART formatting)
-                // to the already-running pipeline. This does not request another model call.
-                val flush = composer.onRecordingFinished(preTranscribedText.orEmpty(), needsPolishing = true)
-                if (flush?.failure != null) {
-                    activeComposer = null
-                    reportDraftFailure(flush, wavFile)
-                    return
+                // Flush dictation, not a known edit command. For a pure command leave the
+                // existing live tail to the verified rollback/patch path below.
+                val finalRaw = preTranscribedText.orEmpty()
+                val dictated = BoundarySpeech.dictatedBeforeRemoval(finalRaw)
+                if (dictated != "") {
+                    val flush = composer.onRecordingFinished(dictated ?: finalRaw, needsPolishing = true)
+                    if (flush?.failure != null) {
+                        activeComposer = null
+                        reportDraftFailure(flush, wavFile)
+                        return
+                    }
                 }
             }
         }

@@ -1,7 +1,7 @@
 package com.typefree.ime.ime
 
-/** A two-sided punctuation command is not an open-ended rewrite. Resolve both literal
- * anchors locally. Only a short sentence particle may intervene; never consume it. */
+/** Local punctuation edits: insert between verified literal anchors or remove a named mark
+ * within the current sentence. Neither operation delegates document edits to a model. */
 internal object BoundarySpeech {
     private val marks = mapOf("逗号" to "，", "句号" to "。", "顿号" to "、", "分号" to "；", "冒号" to "：")
     private const val WORD = "[\\p{L}\\p{N}]{1,24}"
@@ -9,10 +9,104 @@ internal object BoundarySpeech {
     private val reported = Regex("(?:说|原话|引用|例句|举例|例如|比如|假如|如果|转述|听写|不要|不能|能否|怎么|是不是|要不要|写着)[^。！？!?\\n]*$|[：:‘“「『\"]\\s*$")
     private val gap = Regex("[吧啊呀嘛呢哦啦吗]?[ \\t]*([，,。；;：:、]?)")
 
-    fun preserve(raw: String) = raw.contains("之间") && marks.keys.any { raw.contains(it) }
+    private val markNames = marks.keys.joinToString("|")
+    private const val REMOVE = "(?:删掉|删除|去掉|删去)"
+    private val removal = Regex("(?:请|麻烦)?(?:帮我)?(?:(?:把|将)(?:这个|那个|刚才的)?($markNames)$REMOVE|$REMOVE(?:这个|那个|刚才的)?($markNames))$")
+    // Perfective 了 alone is not a boundary (e.g. 商量了把逗号删掉). An independent
+    // acknowledgement or a sentence-final particle can close a clause without ASR punctuation.
+    private val acknowledgement = Regex("(?:知道|明白|收到|了解|听懂|记住)了$")
+    private val quotes = mapOf('“' to '”', '‘' to '’', '「' to '」', '『' to '』', '"' to '"')
+    private val alternates = mapOf("逗号" to ',', "句号" to '.', "分号" to ';', "冒号" to ':')
+    private data class Removal(val name: String, val spoken: String)
 
-    fun resolve(raw: String, doc: VoiceDocument?): VoiceResult? {
-        if (!preserve(raw)) return null
+    private fun openQuote(text: String): Boolean {
+        val closes = ArrayDeque<Char>()
+        for (ch in text) {
+            if (closes.lastOrNull() == ch) closes.removeLast()
+            else quotes[ch]?.let(closes::addLast)
+        }
+        return closes.isNotEmpty()
+    }
+
+    private fun isSentenceEnd(text: String, index: Int): Boolean = text[index] in "。！？!?；;\r\n" ||
+        (text[index] == '.' && text.getOrNull(index + 1)?.isWhitespace() != false)
+
+    /** The caret immediately after a terminator still refers to the sentence just entered. */
+    private fun sentence(text: String, caret: Int): IntRange {
+        var pivot = caret
+        while (pivot > 0 && (text[pivot - 1].isWhitespace() || isSentenceEnd(text, pivot - 1))) pivot--
+        var start = pivot
+        while (start > 0 && !isSentenceEnd(text, start - 1)) start--
+        var end = pivot
+        while (end < text.length && !isSentenceEnd(text, end)) end++
+        if (end < text.length) end++
+        return start until end
+    }
+
+    private fun matchesMark(text: String, index: Int, name: String): Boolean {
+        val ch = text[index]
+        if (ch == marks.getValue(name).single()) return true
+        if (ch != alternates[name]) return false
+        // Do not interpret the punctuation inside a decimal or abbreviation as a sentence stop.
+        return name != "句号" || isSentenceEnd(text, index)
+    }
+
+    private fun parseRemoval(raw: String): Removal? {
+        val line = CorrectionGrammar.clean(raw)
+        val command = removal.find(line) ?: return null
+        val name = command.groupValues[1].ifEmpty { command.groupValues[2] }
+        val prefix = line.take(command.range.first).trimEnd(' ', '\t')
+        if (prefix.isEmpty()) return Removal(name, "")
+        if (reported.containsMatchIn(prefix) || openQuote(prefix)) return null
+        val spoken = prefix.trimEnd(' ', '\t', '，', ',')
+        if (spoken.none { it.isLetterOrDigit() }) return null
+        if (removal.matches(CorrectionGrammar.clean(spoken))) return null // two instructions, not a dictated prefix
+        if (!isSentenceEnd(prefix, prefix.lastIndex)) {
+            // A comma or no separator is not enough on its own: require both a
+            // recognizably closed clause and a target in that same clause.
+            val closed = spoken.last() in "吧啊呀嘛呢哦啦" || acknowledgement.containsMatchIn(spoken)
+            if (!closed || sentence(spoken, spoken.length).none { matchesMark(spoken, it, name) }) return null
+        }
+        return Removal(name, spoken)
+    }
+
+    private fun remove(command: Removal, doc: VoiceDocument?, recent: VoicePatch?): VoiceResult {
+        val (name, spoken) = command
+        val mixed = spoken.isNotEmpty()
+        fun hold(reason: String) = VoiceResult.Hold(reason, spoken)
+        val text = if (mixed) spoken else doc?.text ?: return hold("未能核对原文，标点未改动")
+        val scope = when {
+            mixed -> sentence(text, text.length)
+            doc?.selected == true -> doc.start until doc.end
+            recent != null -> recent.at until recent.end
+            doc != null && doc.start >= 0 -> sentence(text, doc.start)
+            else -> return hold("未能核对当前句，标点未改动")
+        }
+        val points = scope.filter { matchesMark(text, it, name) }
+        if (points.isEmpty()) return if (mixed) VoiceResult.Insert(spoken) else hold("当前范围没有$name")
+        fun corrected(at: Int) = text.removeRange(at, at + 1)
+        if (mixed && points.size == 1) return VoiceResult.Insert(corrected(points.single()), spoken)
+        if (doc == null || doc.selectionOnly || (mixed && (doc.start < 0 || doc.selected || text.length > CORRECTION_LIMIT)))
+            return hold("未能核对修改位置，标点未改动")
+        if (points.size > 9) return hold("当前范围内${name}太多，请说清要改的位置")
+        val patches = points.map { at ->
+            if (mixed) VoicePatch(doc, doc.start, "", corrected(at)) else VoicePatch(doc, at, text[at].toString(), "")
+        }
+        if (patches.size > 1) return VoiceResult.Hold("有 ${patches.size} 个$name，请说第几处", spoken, patches, mixedSpeech = mixed)
+        if (!doc.complete && !doc.selected && recent == null && (scope.first == 0 || scope.last == text.lastIndex))
+            return VoiceResult.Hold("只读到部分原文，删除可见的$name？请说确认", "", patches)
+        return VoiceResult.Edit(patches.single())
+    }
+
+    private fun preservesInsertion(raw: String) = raw.contains("之间") && marks.keys.any { raw.contains(it) }
+    fun preserve(raw: String) = preservesInsertion(raw) || parseRemoval(raw) != null
+
+    /** Null is ordinary speech; empty means the final contains only the command. */
+    fun dictatedBeforeRemoval(raw: String): String? = if (VoiceSemantics.literal(raw)) null else parseRemoval(raw)?.spoken
+
+    fun resolve(raw: String, doc: VoiceDocument?, recent: () -> VoicePatch? = { null }): VoiceResult? {
+        parseRemoval(raw)?.let { return remove(it, doc, if (it.spoken.isEmpty()) recent() else null) }
+        if (!preservesInsertion(raw)) return null
         val line = CorrectionGrammar.clean(raw)
         val command = suffix.find(line) ?: return VoiceResult.Insert(raw)
         val prefix = line.take(command.range.first).trimEnd()
