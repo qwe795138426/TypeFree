@@ -149,6 +149,30 @@ class ReadingVoiceTest {
         }
     }
 
+    @Test fun freshReviewPhrasesGoToTheOriginalNoteRouteRatherThanSwallowingSpeech() = runBlocking {
+        val phrases = listOf("在材料里找不到交付日期。", "在正文里找到了一个问题。", "在文章里找出错的原因并告诉我")
+        val text = "不到交付日期。到了一个问题。出错的原因并告诉我。🌱交付日期。"
+        for (source in listOf(Source.SHARE, Source.SELECTION)) {
+            val actual = phrases.map { spoken ->
+                Preview(snapshot(source, text)).use { p ->
+                    p.app.repository.updateSettings { it.copy(llmConfig = it.llmConfig.copy(enabled = false)) }
+                    p.final(spoken)
+                    val originalRoute = p.editor.currentText() to p.finds.size
+                    p.final("请在正文里找交付日期")
+                    assertEquals(listOf("交付日期", "交付日期"), p.finds.last().map(text::substring))
+                    p.final("在正文里找‘🌱交付日期’")
+                    assertEquals("🌱交付日期", text.substring(p.finds.last().single()))
+                    p.final("在文章里找‘出错的原因并告诉我’")
+                    assertEquals("出错的原因并告诉我", text.substring(p.finds.last().single()))
+                    assertEquals(originalRoute.first, p.editor.currentText())
+                    assertTrue(p.sent.isEmpty() && p.requests.isEmpty() && p.clips.isEmpty())
+                    originalRoute
+                }
+            }
+            assertEquals(source.name, phrases.map { it to 0 }, actual)
+        }
+    }
+
     @Test fun cancelBlurMaterialSwapOrNewRecordingCannotApplyAnOldFind() = runBlocking {
         val material = snapshot(Source.SHARE, "交付日期是周五。")
         val phrase = "在材料里找交付日期"

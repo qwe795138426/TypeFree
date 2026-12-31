@@ -23,6 +23,26 @@ class ReadingFindTest {
         }
     }
 
+    @Test fun freshReviewStatementsAndCompoundAnalysisAreNotLiteralQueries() {
+        val phrases = listOf("在材料里找不到交付日期。", "在正文里找到了一个问题。", "在文章里找出错的原因并告诉我")
+        assertEquals(listOf(null, null, null), phrases.map(ReadingFind::query))
+    }
+
+    @Test fun nakedFindDoesNotChopComplementsOffButRetainsLiteralTerms() {
+        assertEquals("交付日期", ReadingFind.query("请在正文里找交付日期"))
+        assertEquals("到期日", ReadingFind.query("在正文里找到期日"))
+        assertEquals("出货日期", ReadingFind.query("在材料里找出货日期"))
+        assertEquals("不到交付日期", ReadingFind.query("在材料里找‘不到交付日期’"))
+        assertEquals("不到交付日期", ReadingFind.query("在材料里找：不到交付日期"))
+        assertEquals("出了一个问题🌱", ReadingFind.query("在正文里找『出了一个问题🌱』"))
+        assertEquals("分析报告并发测试", ReadingFind.query("在文章里找分析报告并发测试"))
+        assertEquals("出错的原因并告诉我", ReadingFind.query("在文章里找‘出错的原因并告诉我’"))
+        for (line in listOf("在正文里找不着交付日期", "在材料里找不出错因", "在正文里找着了原句",
+            "在材料里找出了一处原句", "在文章里找交付日期并帮我分析", "在正文里找交付日期再解释一下")) {
+            assertNull(line, ReadingFind.query(line))
+        }
+    }
+
     @Test fun selectionVisitsOnlyExactOriginalRangesAndStopsAtBothEnds() {
         val text = "🌱先验证Api V2，再验证API V2。不是 API V3。"
         val selection = ReadingFindSelection(ReadingFind.matches(text, "api v2"))
