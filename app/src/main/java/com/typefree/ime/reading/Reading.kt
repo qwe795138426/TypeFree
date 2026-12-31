@@ -14,6 +14,7 @@ internal enum class Source(val label: String) { SHARE("分享文本"), SELECTION
 internal class Snapshot(val source: Source, val text: String, val pages: Int = 0, skipped: Set<Int> = emptySet()) {
     val scope = buildString {
         append("${source.label} · ${text.length} 字符")
+        if (source != Source.PDF) append("\n仅整理收到的片段，不打开链接。")
         if (pages > 0) {
             append(" · 共 $pages 页（仅文本，未做 OCR）")
             if (skipped.isNotEmpty()) {
@@ -51,11 +52,36 @@ internal fun requirePdfUri(value: String?, granted: Boolean) {
 
 private fun tooLong(): Nothing = throw IntakeError("材料过长，请选中较短段落分享（最多 $MAX_CHARS 字符）。")
 private val link = Regex("(?i)(?:[a-z][a-z0-9+.-]*://|(?:mailto|data|tel|javascript):|www\\.|(?:[\\w-]++\\.)++[a-z]{2,}(?:[/?#]|$))\\S*")
+// Chinese prose often follows a URL without a space. Split for detection only.
+private val linkBoundary = Regex("[\\s　，。；、]+")
+private fun linksOnly(text: String): Boolean {
+    val parts = text.split(linkBoundary).filter(String::isNotEmpty)
+    return parts.isNotEmpty() && parts.all(link::matches)
+}
+
+// Use SEND metadata only to detect a link card, never as material for the model.
+// Do not infer a card from the length of a selection or a headline-like first line.
+internal fun sharedText(raw: String?, subject: String?, title: String?): Snapshot {
+    val received = snapshot(Source.SHARE, raw)
+    val text = received.text
+    for (label in listOfNotNull(subject, title)) {
+        val heading = label.trim()
+        if (heading.isEmpty() || heading.length >= text.length) continue
+        val rest = when {
+            text.startsWith(heading) -> text.drop(heading.length).trimStart { it.isWhitespace() || it in "-–—:：|" }
+            text.endsWith(heading) -> text.dropLast(heading.length).trimEnd { it.isWhitespace() || it in "-–—:：|" }
+            else -> continue
+        }
+        if (linksOnly(rest)) throw IntakeError("只收到标题和链接，请在网页选中正文后分享。")
+    }
+    return received
+}
+
 internal fun snapshot(source: Source, raw: String?, pages: Int = 0, skipped: Set<Int> = emptySet()): Snapshot {
     val text = raw.orEmpty().trim()
     if (text.isBlank()) throw IntakeError("没有正文，请选中文字后分享。")
     if (text.length > MAX_CHARS) tooLong()
-    if (text.split(Regex("\\s+")).all(link::matches)) throw IntakeError("收到的是链接，不是正文。请在网页选中文章后分享文本。")
+    if (linksOnly(text)) throw IntakeError("收到的是链接，不是正文。请在网页选中文章后分享文本。")
     return Snapshot(source, text, pages, skipped)
 }
 

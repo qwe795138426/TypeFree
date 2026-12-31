@@ -55,7 +55,11 @@ class ReadingIntakeActivity : Activity() {
                     when (val source = sourceOf(intent.action, intent.type)) {
                         Source.PDF -> sharedPdf(intent, signal)
                         Source.SELECTION -> snapshot(source, intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString())
-                        Source.SHARE -> snapshot(source, intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString())
+                        Source.SHARE -> sharedText(
+                            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+                            intent.getCharSequenceExtra(Intent.EXTRA_SUBJECT)?.toString(),
+                            intent.getCharSequenceExtra(Intent.EXTRA_TITLE)?.toString()
+                        )
                     }
                 }
                 preview(material)
@@ -74,7 +78,7 @@ class ReadingIntakeActivity : Activity() {
         val plan = app.aiEngine.resolveRoutePlan(AiTask.TEXT_TRANSFORM, settings)
         pending = material
         cloudDisclosed = plan.egressAllowed
-        val notice = if (cloudDisclosed) "全文可能发送到云端模型（包括本机失败时）。" else "仅本机模型，不发送到云端。"
+        val notice = if (cloudDisclosed) "收到的材料可能发送到云端模型（包括本机失败时）。" else "仅本机模型，不发送到云端。"
         screen("${material.scope}\n${plan.badge.shortLabel} · $notice\n语音按键盘设置识别。确认整理后才处理正文。")
         val input = EditText(this).apply {
             hint = "用 TypeFree 麦克风说「总结并复制」"

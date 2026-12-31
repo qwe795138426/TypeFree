@@ -32,6 +32,43 @@ class ReadingTest {
         assertEquals("Note:abc", snapshot(Source.SELECTION, "Note:abc").text)
     }
 
+    @Test fun rejectOnlyLinksAndMetadataConfirmedCards() {
+        val url = "https://example.invalid/article?q=1"
+        val headline = "合成周报 第三期"
+        for (text in listOf(url, "$headline\n$url", "$url $headline", "$headline：$url", "$headline - $url")) {
+            assertTrue(reject { sharedText(text, headline, null) }.hint.contains("正文"))
+            assertTrue(reject { sharedText(text, null, headline) }.hint.contains("正文"))
+        }
+        assertTrue(reject { sharedText(null, headline, url) }.hint.contains("正文"))
+    }
+
+    @Test fun unknownSnippetsKeepTextAndDiscloseActualScope() {
+        val body = "短评：值得看 https://example.invalid"
+        for (doc in listOf(sharedText(body, null, null), sharedText(body, "短评", "不同标题"),
+            sharedText("会议改期", null, null), snapshot(Source.SELECTION, body))) {
+            assertTrue(doc.scope, doc.scope.contains("仅整理收到的片段"))
+            assertTrue(doc.scope, doc.scope.contains("不打开链接"))
+            assertFalse(doc.payload().contains("不同标题"))
+        }
+        assertEquals(body, sharedText(body, null, null).text)
+        assertEquals(body, snapshot(Source.SELECTION, body).text)
+        assertEquals(body, extractPages(1) { _, emit -> emit(body) }.text)
+        val article = "标题\n确实有正文，合成材料。\nhttps://example.invalid"
+        assertEquals(article, sharedText(article, "标题", null).text)
+    }
+
+    @Test fun aLinkAtTheStartDoesNotSwallowSelectedChineseProse() {
+        val body = "https://example.invalid，文中提到周三改期。"
+        assertEquals(body, snapshot(Source.SELECTION, body).text)
+        assertEquals(body, sharedText(body, null, null).text)
+        val uncertain = "标题可能是正文\nhttps://example.invalid"
+        val excerpt = sharedText(uncertain, null, null)
+        assertEquals(uncertain, excerpt.text)
+        assertTrue(excerpt.scope.contains("片段"))
+        assertEquals(uncertain, snapshot(Source.SELECTION, uncertain).text)
+        assertEquals(uncertain, extractPages(1) { _, emit -> emit(uncertain) }.text)
+    }
+
     @Test fun noSilentTruncation() {
         reject { snapshot(Source.SHARE, null) }
         reject { snapshot(Source.SELECTION, " \n") }
