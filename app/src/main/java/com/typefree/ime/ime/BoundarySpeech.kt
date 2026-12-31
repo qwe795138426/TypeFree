@@ -10,8 +10,12 @@ internal object BoundarySpeech {
     private val gap = Regex("[吧啊呀嘛呢哦啦吗]?[ \\t]*([，,。；;：:、]?)")
 
     private val markNames = marks.keys.joinToString("|")
-    private const val REMOVE = "(?:删掉|删除|去掉|删去)"
-    private val removal = Regex("(?:请|麻烦)?(?:帮我)?(?:(?:把|将)(?:这个|那个|刚才的)?($markNames)$REMOVE|$REMOVE(?:这个|那个|刚才的)?($markNames))$")
+    private const val REMOVE = "(?:(?:删掉|删除|去掉|删去)(?:一下)?|删一下)"
+    private const val DEMONSTRATIVE = "[这那][个处]"
+    private const val MARK_REFERENCE = "(?:(?:刚才|刚刚)(?:的(?:$DEMONSTRATIVE)?|$DEMONSTRATIVE)|$DEMONSTRATIVE)?"
+    // A request softener is allowed only after a whole, named-mark imperative.
+    // In particular this does not accept questions (吗/？) or trailing prose.
+    private val removal = Regex("(?:请|麻烦)?(?:帮我)?(?:(?:把|将)$MARK_REFERENCE($markNames)$REMOVE|$REMOVE$MARK_REFERENCE($markNames))吧?$")
     // Perfective 了 alone is not a boundary (e.g. 商量了把逗号删掉). An independent
     // acknowledgement or a sentence-final particle can close a clause without ASR punctuation.
     private val acknowledgement = Regex("(?:知道|明白|收到|了解|听懂|记住)了$")

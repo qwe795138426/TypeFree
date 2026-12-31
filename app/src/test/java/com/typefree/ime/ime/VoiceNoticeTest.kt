@@ -176,6 +176,34 @@ class VoiceNoticeTest {
         }
     }
 
+    private suspend fun deleteCurrentComma(command: String) = Session(COMMA_TEXT).use { f ->
+        f.reply = command
+        f.say(command)
+        assertEquals(command, "行我知道了。", f.ic.currentText())
+        assertEquals(1, f.ic.commits)
+        assertEquals("commitText('')", f.ic.actionsHistory.last())
+        assertTrue(f.requests.isEmpty())
+    }
+
+    @Test fun commandSoftenerStillDeletesTheOnlyComma() = runBlocking {
+        deleteCurrentComma("把逗号删掉吧。")
+        deleteCurrentComma("删一下这个逗号吧。")
+    }
+
+    @Test fun recentDemonstrativeStillDeletesTheOnlyComma() = runBlocking {
+        deleteCurrentComma("把刚才那个逗号删掉。")
+        deleteCurrentComma("请帮我把刚刚的这个逗号去掉一下吧。")
+        val draft = "好，我知道了，先休息。"
+        Session(draft).use { f ->
+            val command = "把刚才那个逗号删掉吧。"
+            f.reply = command
+            f.say(command)
+            assertEquals(draft, f.ic.currentText())
+            assertTrue(f.ic.actionsHistory.isEmpty() && f.requests.isEmpty())
+            assertTrue((f.phase as VoicePhase.Error).message.contains("第几处"))
+        }
+    }
+
     @Test fun namedSentenceStopDoesNotMatchTheDecimalPoint() = runBlocking {
         Session("参数是3.5。").use { f ->
             f.reply = "把句号去掉"
@@ -234,7 +262,9 @@ class VoiceNoticeTest {
 
     @Test fun ordinaryDescriptionsAndAttributedOrExplicitlyLiteralCommandsStayText() = runBlocking {
         for (line in listOf("我是说，标点工具可以把逗号删掉。", "他想了想，最后决定了把逗号删掉。", "开完会，大家商量了把逗号删掉。",
-            "“把逗号删掉。”", "他原话是：把逗号删掉。", "不要把逗号删掉。", "把逗号删掉以后再读一遍。")) {
+            "“把逗号删掉。”", "他原话是：把逗号删掉。", "不要把逗号删掉。", "把逗号删掉以后再读一遍。",
+            "‘把刚才那个逗号删掉吧。’", "先别把刚才那个逗号删掉吧。", "把刚才那个逗号删掉吗？",
+            "说明，软件会把刚才那个逗号删掉吧。")) {
             Session(COMMA_TEXT).use { f ->
                 f.reply = line
                 f.say(line)
