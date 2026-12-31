@@ -1,0 +1,22 @@
+<!-- Root: insert this activity inside app/src/main/AndroidManifest.xml's application. -->
+<activity xmlns:android="http://schemas.android.com/apk/res/android"
+    android:name=".reading.ReadingIntakeActivity"
+    android:label="TypeFree · 阅读整理"
+    android:exported="true"
+    android:excludeFromRecents="true"
+    android:noHistory="true"
+    android:allowTaskReparenting="false"
+    android:taskAffinity=""
+    android:theme="@android:style/Theme.Material.Light.Dialog.Alert">
+    <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+        <data android:mimeType="application/pdf" />
+    </intent-filter>
+    <intent-filter>
+        <action android:name="android.intent.action.PROCESS_TEXT" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/plain" />
+    </intent-filter>
+</activity>
