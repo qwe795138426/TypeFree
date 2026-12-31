@@ -91,7 +91,7 @@ class ReadingIntakeActivity : Activity() {
         screen("${material.scope}\n${plan.badge.shortLabel} · $notice\n语音按键盘设置识别。确认整理后才处理正文。")
         val canFind = ReadingFind.supports(material.source)
         val input = EditText(this).apply {
-            hint = if (canFind) "用麦克风说「在材料里找交付日期」或「整理成三条」"
+            hint = if (canFind) "用麦克风说「请在正文里找交付日期」或「整理成三条」"
             else "用 TypeFree 麦克风说「整理成三条，复制到剪贴板」"
             maxLines = 2
             isSaveEnabled = false

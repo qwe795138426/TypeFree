@@ -5,20 +5,18 @@ internal object ReadingFind {
     fun supports(source: Source) = source == Source.SHARE || source == Source.SELECTION
 
     private val prefix = Regex(
-        "(?:请帮我|麻烦帮我|请|帮我|麻烦)?在(?:当前|这篇|这段|分享的|选中的)?" +
+        "(请帮我|麻烦帮我|请|帮我|麻烦)?在(?:当前|这篇|这段|分享的|选中的)?" +
             "(?:材料|正文|文章|选文|文字)(?:里|中)[，,]?[ \\t　]*" +
-            "(找一下|找找|查找|搜索|定位到|找)([：:]?)[ \\t　]*"
+            "(?:找一下|找找|查找|搜索|定位到|找)([：:]?)[ \\t　]*"
     )
     private val quotes = mapOf('“' to '”', '‘' to '’', '「' to '」', '『' to '』', '"' to '"', '\'' to '\'')
     private val bare = Regex("[\\p{L}\\p{N}][\\p{L}\\p{M}\\p{N} _　-]*")
-    // After unseparated 找, these are verbal complements, not the start of a term.
-    // Require a whole complement so terms like 到期日 and 出货日期 stay usable.
-    private val findComplement = Regex("^(?:[不得][到着出]|[到着][了过]|出(?:来|了|过))")
     private val otherIntent = Regex(
         "然后|并且|顺便|再帮我|(?:再|并|不要|不用|别)(?:复制|总结|整理|删|改|替换|选中)|" +
             "(?:再|并)(?:帮我)?(?:告诉我|解释|分析)|" +
             "(?:吗|呢|吧|是不是|在哪里|在哪|什么|哪些|哪个|哪儿|怎么找|好不好|行不行)$"
     )
+    private const val BARE_LIMIT = 16
     private const val QUERY_LIMIT = 64
 
     fun query(final: String): String? {
@@ -32,9 +30,11 @@ internal object ReadingFind {
             if (tail.length < 3 || tail.last() != closing) return null
             tail.substring(1, tail.lastIndex).trim().takeUnless { closing in it } ?: return null
         } else {
-            val (verb, separator) = request.destructured
-            if (verb == "找" && separator.isEmpty() && findComplement.containsMatchIn(tail)) return null
-            tail.takeIf { bare.matches(it) && !otherIntent.containsMatchIn(it) } ?: return null
+            // A search verb alone can start a narrated event. Require a request or a
+            // target delimiter instead of guessing where the verb ends and the term starts.
+            val (directive, separator) = request.destructured
+            if (directive.isEmpty() && separator.isEmpty()) return null
+            tail.takeIf { it.length <= BARE_LIMIT && bare.matches(it) && !otherIntent.containsMatchIn(it) } ?: return null
         }
         return term.takeIf { it.length in 1..QUERY_LIMIT && it.none { ch -> ch.isISOControl() || ch == '\u2028' || ch == '\u2029' } }
     }

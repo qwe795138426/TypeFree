@@ -5,12 +5,14 @@ import org.junit.Test
 
 class ReadingFindTest {
     @Test fun explicitScopeAndLiteralQuery() {
-        assertEquals("交付日期", ReadingFind.query("在材料里找交付日期。"))
+        assertEquals("交付日期", ReadingFind.query("请在正文里找交付日期。"))
         assertEquals("API v2", ReadingFind.query("帮我在选中的正文中，搜索：API v2"))
         assertEquals("复核：周五。", ReadingFind.query("请在正文里查找「复核：周五。」。"))
         assertEquals("然后整理", ReadingFind.query("在材料里找‘然后整理’"))
-        assertEquals("甲".repeat(64), ReadingFind.query("在材料里找" + "甲".repeat(64)))
-        assertNull(ReadingFind.query("在材料里找" + "甲".repeat(65)))
+        assertEquals("甲".repeat(16), ReadingFind.query("帮我在材料里找" + "甲".repeat(16)))
+        assertNull(ReadingFind.query("帮我在材料里找" + "甲".repeat(17)))
+        assertEquals("甲".repeat(64), ReadingFind.query("在材料里找‘" + "甲".repeat(64) + "’"))
+        assertNull(ReadingFind.query("在材料里找‘" + "甲".repeat(65) + "’"))
         assertNull(ReadingFind.query("在材料里找‘甲\n乙’"))
     }
 
@@ -28,17 +30,24 @@ class ReadingFindTest {
         assertEquals(listOf(null, null, null), phrases.map(ReadingFind::query))
     }
 
-    @Test fun nakedFindDoesNotChopComplementsOffButRetainsLiteralTerms() {
-        assertEquals("交付日期", ReadingFind.query("请在正文里找交付日期"))
-        assertEquals("到期日", ReadingFind.query("在正文里找到期日"))
-        assertEquals("出货日期", ReadingFind.query("在材料里找出货日期"))
+    @Test fun freshTwoNarrationsHaveNoExplicitFindTarget() {
+        val phrases = listOf("在材料里找了半天也没找到交付日期。", "在正文里找到的日期是周五。")
+        assertEquals(listOf(null, null), phrases.map(ReadingFind::query))
+    }
+
+    @Test fun directiveOrTargetBoundaryIsRequiredBeforeConsumingSpeech() {
+        assertEquals("到期日", ReadingFind.query("请在正文里找到期日"))
+        assertEquals("出货日期", ReadingFind.query("在材料里搜索：出货日期"))
+        assertEquals("出货日期", ReadingFind.query("帮我在材料里查找出货日期"))
         assertEquals("不到交付日期", ReadingFind.query("在材料里找‘不到交付日期’"))
         assertEquals("不到交付日期", ReadingFind.query("在材料里找：不到交付日期"))
         assertEquals("出了一个问题🌱", ReadingFind.query("在正文里找『出了一个问题🌱』"))
-        assertEquals("分析报告并发测试", ReadingFind.query("在文章里找分析报告并发测试"))
+        assertEquals("分析报告并发测试", ReadingFind.query("请在文章里找分析报告并发测试"))
         assertEquals("出错的原因并告诉我", ReadingFind.query("在文章里找‘出错的原因并告诉我’"))
         for (line in listOf("在正文里找不着交付日期", "在材料里找不出错因", "在正文里找着了原句",
-            "在材料里找出了一处原句", "在文章里找交付日期并帮我分析", "在正文里找交付日期再解释一下")) {
+            "在材料里找出了一处原句", "在正文里查找过交付日期", "在材料里搜索了交付日期",
+            "在正文里定位到了一处", "在材料里找交付日期", "在材料里找一下交付日期",
+            "请在文章里找交付日期并帮我分析", "请在正文里找交付日期再解释一下")) {
             assertNull(line, ReadingFind.query(line))
         }
     }

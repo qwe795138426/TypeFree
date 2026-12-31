@@ -86,7 +86,7 @@ class ReadingVoiceTest {
         Preview(snapshot(source, "合成园艺简报。交付日期是周五。")).use { p ->
             p.final("笔记：三点浇水。")
             val before = p.editor.actionsHistory.toList()
-            p.final("在材料里找交付日期")
+            p.final("请在正文里找交付日期")
             assertEquals("find must not write to the note", before, p.editor.actionsHistory)
             assertTrue(p.sent.isEmpty() && p.requests.isEmpty() && p.clips.isEmpty())
         }
@@ -102,9 +102,9 @@ class ReadingVoiceTest {
             Preview(source).use { p ->
                 val owner = p.start()
                 p.final("请在正文里查找‘复核交付日期是周一。’", owner)
-                p.final("在材料里找交付日期", owner) // already consumed
-                p.final("在材料里找交付日期")
-                p.final("在材料里找出货日期")
+                p.final("请在正文里找交付日期", owner) // already consumed
+                p.final("请在正文里找交付日期")
+                p.final("在材料里搜索：出货日期")
                 assertEquals(listOf(listOf(last - 2 until body.length),
                     listOf(first until first + 4, last until last + 4), emptyList<IntRange>()), p.finds)
                 assertTrue(p.editor.actionsHistory.isEmpty())
@@ -124,7 +124,8 @@ class ReadingVoiceTest {
     @Test fun ambiguousSpeechOutsideTheGrammarKeepsTheExistingRoute() = runBlocking {
         val material = snapshot(Source.SELECTION, "交付日期是周五。")
         for (line in listOf("他说在材料里找交付日期", "不要在材料里找交付日期", "在材料里找交付日期吗？",
-            "在材料里找‘交付日期’，然后整理", "找交付日期")) {
+            "在材料里找‘交付日期’，然后整理", "找交付日期", "在材料里找交付日期", "在正文里查找过交付日期",
+            "请在文章里找出错的原因并告诉我")) {
             Preview(material).use { p ->
                 p.app.repository.updateSettings { it.copy(llmConfig = it.llmConfig.copy(enabled = false)) }
                 p.final(line)
@@ -135,14 +136,14 @@ class ReadingVoiceTest {
         Preview(material).use { p ->
             p.voice.readingEditor = { null }
             p.app.repository.updateSettings { it.copy(llmConfig = it.llmConfig.copy(enabled = false)) }
-            p.final("在材料里找交付日期")
-            assertEquals("在材料里找交付日期", p.editor.currentText())
+            p.final("请在正文里找交付日期")
+            assertEquals("请在正文里找交付日期", p.editor.currentText())
             assertTrue(p.finds.isEmpty())
         }
         val pdf = extractPages(1) { _, emit -> emit(material.text) }
         Preview(pdf).use { p ->
-            p.final("在材料里找交付日期")
-            assertEquals("在材料里找交付日期", p.editor.currentText())
+            p.final("请在正文里找交付日期")
+            assertEquals("请在正文里找交付日期", p.editor.currentText())
             assertTrue(p.finds.isEmpty())
             p.final("整理摘要")
             assertSame(pdf, p.requests.single().material)
@@ -173,9 +174,32 @@ class ReadingVoiceTest {
         }
     }
 
+    @Test fun freshTwoNarrationsRemainVerbatimInBothPreviewEntryPoints() = runBlocking {
+        val phrases = listOf("在材料里找了半天也没找到交付日期。", "在正文里找到的日期是周五。")
+        val body = "合成记录：交付日期是周五。下一次交付日期尚未确认。"
+        val actions = listOf("android.intent.action.SEND", "android.intent.action.PROCESS_TEXT")
+        val actual = actions.flatMap { action ->
+            val source = sourceOf(action, "text/plain")
+            val material = if (source == Source.SHARE) sharedText(body, null, null) else snapshot(source, body)
+            phrases.map { spoken ->
+                Preview(material).use { p ->
+                    p.app.repository.updateSettings { it.copy(llmConfig = it.llmConfig.copy(enabled = false)) }
+                    p.final(spoken)
+                    val writeAndFindCount = p.editor.currentText() to p.finds.size
+                    p.final("在正文里查找：交付日期")
+                    assertEquals(listOf("交付日期", "交付日期"), p.finds.last().map(body::substring))
+                    assertEquals(writeAndFindCount.first, p.editor.currentText())
+                    assertTrue(p.sent.isEmpty() && p.requests.isEmpty() && p.clips.isEmpty())
+                    Triple(source, writeAndFindCount.first, writeAndFindCount.second)
+                }
+            }
+        }
+        assertEquals(actions.flatMap { action -> phrases.map { Triple(sourceOf(action, "text/plain"), it, 0) } }, actual)
+    }
+
     @Test fun cancelBlurMaterialSwapOrNewRecordingCannotApplyAnOldFind() = runBlocking {
         val material = snapshot(Source.SHARE, "交付日期是周五。")
-        val phrase = "在材料里找交付日期"
+        val phrase = "请在正文里找交付日期"
         Preview(material).use { p ->
             val found = p.start()
             p.final(phrase, found)
