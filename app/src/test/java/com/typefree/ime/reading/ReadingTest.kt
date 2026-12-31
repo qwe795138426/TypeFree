@@ -76,8 +76,51 @@ class ReadingTest {
         assertEquals("页0\n段0\n页1\n段1", extracted.text)
         assertEquals(2, extracted.pages)
         reject { extractPages(41) { _, _ -> fail() } }
-        reject { extractPages(2) { i, emit -> if (i == 0) emit("可读") } }
         reject { extractPages(1) { _, emit -> emit("x".repeat(16001)) } }
+    }
+
+    @Test fun blankBackCoverKeepsBody() {
+        val doc = extractPages(2) { i, emit -> if (i == 0) emit("正文") }
+        assertEquals(2, doc.pages)
+        assertEquals("正文", doc.text)
+        assertTrue(doc.scope.contains("已提取第 1 页"))
+        assertTrue(doc.scope.contains("跳过第 2 页"))
+    }
+
+    @Test fun mixedPagesShowPhysicalRangesOnlyInPreview() {
+        val doc = extractPages(6) { i, emit ->
+            when (i) {
+                1, 2, 5 -> emit("段${i + 1}")
+                3 -> emit(" \n\t")
+            }
+        }
+        assertEquals("段2\n段3\n段6", doc.text)
+        assertTrue(doc.scope.contains("共 6 页"))
+        assertTrue(doc.scope.contains("已提取第 2–3、6 页"))
+        assertTrue(doc.scope.contains("跳过第 1、4–5 页"))
+        assertTrue(doc.scope.contains("未做 OCR"))
+        assertEquals("{\"material\":\"段2\\u000a段3\\u000a段6\"}", doc.payload())
+    }
+
+    @Test fun allEmptyPagesRequireTextAlternative() {
+        val visited = mutableListOf<Int>()
+        val error = reject { extractPages(3) { i, emit ->
+            visited.add(i)
+            if (i == 1) emit(" \n")
+        } }
+        assertEquals(listOf(0, 1, 2), visited)
+        assertTrue(error.hint.contains("扫描"))
+        assertTrue(error.hint.contains("选中"))
+    }
+
+    @Test fun skippedPagesStillCountAndOnlyRealSeparatorsCostCharacters() {
+        fun read(size: Int) = extractPages(40) { i, emit ->
+            if (i == 0) emit("字".repeat(size))
+            if (i == 39) emit("尾")
+        }
+        assertEquals(16000, read(15998).text.length)
+        assertTrue(reject { read(15999) }.hint.contains("过长"))
+        reject { extractPages(41) { _, _ -> fail() } }
     }
 
     @Test fun untrustedBoundaries() {

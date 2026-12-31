@@ -11,8 +11,29 @@ internal const val SHARE_AGAIN = "无法读取或授权已失效，请从阅读�
 internal class IntakeError(val hint: String) : Exception()
 
 internal enum class Source(val label: String) { SHARE("分享文本"), SELECTION("选中文字"), PDF("PDF 文本层") }
-internal class Snapshot(val source: Source, val text: String, val pages: Int = 0) {
-    val scope get() = source.label + (if (pages > 0) " · 共 $pages 页（不含图片）" else "") + " · ${text.length} 字符"
+internal class Snapshot(val source: Source, val text: String, val pages: Int = 0, skipped: Set<Int> = emptySet()) {
+    val scope = buildString {
+        append("${source.label} · ${text.length} 字符")
+        if (pages > 0) {
+            append(" · 共 $pages 页（仅文本，未做 OCR）")
+            if (skipped.isNotEmpty()) {
+                append("\n已提取第 ${pageRanges((1..pages).filterNot { it in skipped })} 页")
+                append("\n跳过第 ${pageRanges(skipped.sorted())} 页（无可提取文字）")
+            }
+        }
+    }
+}
+
+private fun pageRanges(numbers: List<Int>): String {
+    val ranges = mutableListOf<String>()
+    var i = 0
+    while (i < numbers.size) {
+        val first = numbers[i]
+        while (i < numbers.lastIndex && numbers[i + 1] == numbers[i] + 1) i++
+        val last = numbers[i++]
+        ranges.add(if (first == last) "$first" else "$first–$last")
+    }
+    return ranges.joinToString("、")
 }
 
 internal fun sourceOf(action: String?, mime: String?): Source = when (action to mime?.substringBefore(';')?.trim()?.lowercase()) {
@@ -30,12 +51,12 @@ internal fun requirePdfUri(value: String?, granted: Boolean) {
 
 private fun tooLong(): Nothing = throw IntakeError("材料过长，请选中较短段落分享（最多 $MAX_CHARS 字符）。")
 private val link = Regex("(?i)(?:[a-z][a-z0-9+.-]*://|(?:mailto|data|tel|javascript):|www\\.|(?:[\\w-]++\\.)++[a-z]{2,}(?:[/?#]|$))\\S*")
-internal fun snapshot(source: Source, raw: String?, pages: Int = 0): Snapshot {
+internal fun snapshot(source: Source, raw: String?, pages: Int = 0, skipped: Set<Int> = emptySet()): Snapshot {
     val text = raw.orEmpty().trim()
     if (text.isBlank()) throw IntakeError("没有正文，请选中文字后分享。")
     if (text.length > MAX_CHARS) tooLong()
     if (text.split(Regex("\\s+")).all(link::matches)) throw IntakeError("收到的是链接，不是正文。请在网页选中文章后分享文本。")
-    return Snapshot(source, text, pages)
+    return Snapshot(source, text, pages, skipped)
 }
 
 internal fun requireSize(bytes: Long) {
@@ -64,6 +85,7 @@ internal fun requirePdfApi(api: Int) {
 internal fun extractPages(count: Int, read: (Int, (String) -> Unit) -> Unit): Snapshot {
     if (count !in 1..MAX_PAGES) throw IntakeError("请分享 1–$MAX_PAGES 页的 PDF 或选中需要整理的段落。")
     val text = StringBuilder()
+    val skipped = mutableSetOf<Int>()
     for (page in 0 until count) {
         val start = text.length
         read(page) { block ->
@@ -73,9 +95,10 @@ internal fun extractPages(count: Int, read: (Int, (String) -> Unit) -> Unit): Sn
                 text.append(block)
             }
         }
-        if (text.length == start) throw IntakeError("第 ${page + 1} 页没有可提取文字，可能是扫描件或空白页。请先 OCR 或分享选中文字。")
+        if (text.length == start) skipped.add(page + 1)
     }
-    return snapshot(Source.PDF, text.toString(), count)
+    if (text.isEmpty()) throw IntakeError("所有页面均无可提取文字，可能是扫描件或空白页。请先 OCR 或分享选中文字。")
+    return snapshot(Source.PDF, text.toString(), count, skipped)
 }
 
 internal enum class ReadingIntent { SUMMARIZE, SUMMARIZE_AND_COPY }
