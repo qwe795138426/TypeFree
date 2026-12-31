@@ -5,6 +5,7 @@ import com.typefree.core.offline.OfflineMode
 import com.typefree.ime.audio.WavAudioRecorder
 import com.typefree.ime.data.VoiceIntentMode
 import com.typefree.ime.v350.V350PureHelpWriteAndAskAiTest.FakeImeHost
+import com.typefree.ime.v350.V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -58,6 +59,7 @@ class VoiceRecoveryTest {
     // No Android microphone, model, API key, or cloud request: the real routing engine
     // is locked offline and has no ASR model. The recorder only gets synthetic PCM.
     private fun scenario(privateMode: Boolean = false, frames: Int = 12, level: Short = 16000,
+                         editor: SimulatedEditorInputConnection = SimulatedEditorInputConnection(),
                          test: suspend (FakeImeHost, VoiceController, WavAudioRecorder) -> Unit) = runBlocking {
         val host = FakeImeHost(initialState = ImeUiState(inputSessionToken = 42, isIncognitoMode = privateMode,
             voicePhase = VoicePhase.Recording(isHandsFree = true)))
@@ -65,9 +67,13 @@ class VoiceRecoveryTest {
         host.recording = File.createTempFile("typefree-synthetic", ".wav")
         val rec = WavAudioRecorder.createForTesting(host.recording)
         // The synthetic recorder skips handleMicPressDown; bind it to a real simulated editor generation.
-        host.connection = com.typefree.ime.v350.V350HelpWriteAndAskAiLoopTest.SimulatedEditorInputConnection()
-        val voice = VoiceController(host, { rec }, {}, {})
-        voice.beginRecordingGeneration()
+        host.connection = editor
+        val bound = object : ImeHostCallbacks by host {
+            override fun readSelectedTextSafely() = editor.getSelectedText(0)?.toString().orEmpty()
+        }
+        val voice = VoiceController(bound, { rec }, {}, {})
+        voice.onSelectionUpdated(-1, -1, editor.cursorStart, editor.cursorEnd, -1, -1)
+        voice.prepareSpeech(voice.beginRecordingGeneration(), bound.readSelectedTextSafely())
         val ready = CountDownLatch(1)
         var remaining = frames
         try {
@@ -107,6 +113,85 @@ class VoiceRecoveryTest {
         assertFalse(host.stateFlow.value.hasCachedAudioForRetry)
         voice.retryLastAudio()
         assertSame(second, voice.wavOwner)
+    }
+
+    @Test fun failedSpeechCannotRetryAtAnotherIdenticalSelectionInTheSameField() {
+        val editor = SimulatedEditorInputConnection("周五开会。周五开会。").apply { cursorStart = 0; cursorEnd = 4 }
+        scenario(editor = editor) { host, voice, _ ->
+            voice.finishHandsFreeRecording()
+            val first = checkNotNull(voice.wavOwner)
+            first.join()
+            assertTrue(voice.hasRetryAudio())
+            assertEquals("周五开会", editor.getSelectedText(0))
+            editor.cursorStart = 5
+            editor.cursorEnd = 9
+            voice.onSelectionUpdated(0, 4, 5, 9, -1, -1)
+            assertEquals("周五开会", editor.getSelectedText(0))
+            voice.retryLastAudio()
+            assertSame("a different selection must not start an ASR retry", first, voice.wavOwner)
+            assertFalse(voice.hasRetryAudio())
+            assertFalse(host.recording.exists())
+            assertEquals("周五开会。周五开会。", editor.currentText())
+            assertTrue(editor.actionsHistory.isEmpty())
+        }
+    }
+
+    @Test fun failedSpeechCannotRetryAfterTextChange() = rejectsContextChange(moveCaret = false)
+
+    @Test fun failedSpeechCannotRetryAfterUnreflectedCaretMove() = rejectsContextChange(moveCaret = true)
+
+    private fun rejectsContextChange(moveCaret: Boolean) {
+        val editor = SimulatedEditorInputConnection("春季通知。")
+        scenario(editor = editor) { host, voice, _ ->
+            voice.finishHandsFreeRecording()
+            val first = checkNotNull(voice.wavOwner)
+            first.join()
+            assertTrue(voice.hasRetryAudio())
+            if (moveCaret) {
+                // Android delivered the cursor callback, while this host still exposes its old window.
+                voice.onSelectionUpdated(editor.cursorStart, editor.cursorEnd, 2, 2, -1, -1)
+            } else editor.textBuffer.setCharAt(0, '秋')
+            voice.retryLastAudio()
+            assertSame("changed context must not start an ASR retry (moveCaret=$moveCaret)", first, voice.wavOwner)
+            assertFalse(voice.hasRetryAudio())
+            assertFalse(host.recording.exists())
+            assertEquals(if (moveCaret) "春季通知。" else "秋季通知。", editor.currentText())
+            assertTrue(editor.actionsHistory.isEmpty())
+        }
+    }
+
+    @Test fun readableContextOnRetryDoesNotGrantPermissionMissingAtCapture() {
+        val editor = SimulatedEditorInputConnection("春季通知。").apply { unavailable = true }
+        scenario(editor = editor) { host, voice, _ ->
+            voice.finishHandsFreeRecording()
+            val first = checkNotNull(voice.wavOwner)
+            first.join()
+            assertTrue(voice.hasRetryAudio())
+            editor.unavailable = false
+            voice.retryLastAudio()
+            assertSame(first, voice.wavOwner)
+            assertFalse(voice.hasRetryAudio())
+            assertFalse(host.recording.exists())
+            assertTrue(editor.actionsHistory.isEmpty())
+        }
+    }
+
+    @Test fun verifiedUnchangedSelectionStillAllowsRetry() {
+        val editor = SimulatedEditorInputConnection("周五开会。周五开会。").apply { cursorStart = 0; cursorEnd = 4 }
+        scenario(editor = editor) { host, voice, _ ->
+            voice.finishHandsFreeRecording()
+            val first = checkNotNull(voice.wavOwner)
+            first.join()
+            assertTrue(voice.hasRetryAudio())
+            voice.retryLastAudio()
+            val second = checkNotNull(voice.wavOwner)
+            assertNotSame(first, second)
+            second.join()
+            assertTrue(voice.hasRetryAudio())
+            assertEquals(0, editor.cursorStart)
+            assertEquals(4, editor.cursorEnd)
+            assertTrue(editor.actionsHistory.isEmpty())
+        }
     }
 
     @Test fun finishingEditorAfterReleaseCannotReviveTheErrorOrRetry() = scenario { host, voice, _ ->

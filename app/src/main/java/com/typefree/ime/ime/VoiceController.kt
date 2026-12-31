@@ -1913,6 +1913,17 @@ class VoiceController(
         }
     }
 
+    /** An old recording may contain an edit command, even if ASR failed before we saw it. */
+    private fun sameRetryDocument(owner: RecordingOwner, current: VoiceDocument?): Boolean {
+        val original = owner.document?.takeIf { it.start >= 0 } ?: return false
+        if (current != original) return false
+        val expected = if (original.selectionOnly) {
+            // A selection-only host cannot distinguish two identical selections by text.
+            owner.selectionRange?.takeIf { it.first != it.last } ?: return false
+        } else (original.offset + original.start)..(original.offset + original.end)
+        return lastSelection?.let { it == expected } ?: !original.selectionOnly
+    }
+
     fun retryLastAudio() {
         if (releasingRecorder) return
         val state = host.stateFlow.value
@@ -1926,38 +1937,46 @@ class VoiceController(
             return
         }
         val ticket = recovery.current(state, manual)?.let { pending ->
-            val draft = if (pending.intent == VoiceIntentMode.HELP_ME_WRITE) host.readFullEditorTextSafely() else ""
-            if (pending.intent == VoiceIntentMode.HELP_ME_WRITE && pending.draft != state.currentEditorText) {
+            val live = previous.binding.get()?.takeIf {
+                stillBound(previous) && previous.token == state.inputSessionToken && !privateField()
+            }?.let(VoiceDocument::read)
+            if (!sameRetryDocument(previous, live) ||
+                (pending.intent == VoiceIntentMode.HELP_ME_WRITE && pending.draft != state.currentEditorText)) {
                 recovery.clear()
                 null
-            } else recovery.forRetry(state, manual, host.readSelectedTextSafely(), draft)
-        }
-        if (ticket == null) {
-            host.stateFlow.update {
-                it.copy(
-                    voicePhase = VoicePhase.Error(
-                        message = "录音或编辑内容已变化，请重新说话",
-                        canRetryAudio = false,
-                        needsApiSetup = false,
-                        needsMicPermission = false
-                    ),
-                    hasCachedAudioForRetry = false
-                )
+            } else {
+                val draft = if (pending.intent == VoiceIntentMode.HELP_ME_WRITE) host.readFullEditorTextSafely() else ""
+                recovery.forRetry(state, manual, host.readSelectedTextSafely(), draft)
             }
-            return
         }
+        if (ticket == null) return showRetryContextChanged()
 
         val wavFile = ticket.file
         host.performKeyFeedback(strong = false)
         val owner = beginRecordingGeneration()
-        if (privateField()) return
         prepareSpeech(owner, ticket.selection)
+        // Preparing a new generation reads the editor again. Never adopt a newly
+        // focused editor or range that changed while the retry was being prepared.
+        if (owner.binding.get() !== previous.binding.get() || owner.token != previous.token ||
+            owner.readingHint != previous.readingHint || !sameRetryDocument(previous, owner.document) ||
+            !stillBound(owner) || privateField()) {
+            ReadingPreview.cancel(owner.reading)
+            runCatching { wavFile.delete() }
+            return showRetryContextChanged()
+        }
         val estimatedDurationMs = ((ticket.bytes - 44L) * 1000L) / (WavAudioRecorder.SAMPLE_RATE * 2L)
         activePipelineJob?.cancel()
         activePipelineJob = withAudioFile {
             executeVoicePipelineOnWav(owner, wavFile, estimatedDurationMs, ticket.intent, ticket.language)
         }
         recordingPipeline = activePipelineJob
+    }
+
+    private fun showRetryContextChanged() {
+        host.stateFlow.update {
+            it.copy(voicePhase = VoicePhase.Error("录音或编辑内容已变化，请重新说话", false, false, false),
+                hasCachedAudioForRetry = false)
+        }
     }
 
     fun dismissErrorBanner() {
