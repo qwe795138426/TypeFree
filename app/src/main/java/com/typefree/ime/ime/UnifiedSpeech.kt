@@ -9,8 +9,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class UnifiedSpeech {
     private var undo: VoicePatch? = null
     private var speech: VoicePatch? = null
-    private data class Pending(val doc: VoiceDocument, val command: String, val action: VoiceResult.FollowUp)
-    private var clarification: Pending? = null
+    private var clarification: VoiceResult.Hold? = null
+    // Retain no content when focus changes, just enough to reject a late answer.
+    private var expiredAnswer = false
+    val awaitingAnswer get() = clarification != null || expiredAnswer
+    fun cancelChoice() {
+        expiredAnswer = awaitingAnswer
+        clarification = null
+    }
 
     fun recorded(p: VoicePatch, spoken: Boolean, undoText: String? = null) {
         val previous = speech
@@ -29,7 +35,7 @@ internal class UnifiedSpeech {
     }
 
     fun undoFor(doc: VoiceDocument?) = undo?.takeIf { it.before == doc }
-    fun forget() { undo = null; speech = null; clarification = null }
+    fun forget() { undo = null; speech = null; cancelChoice() }
 
     suspend fun route(
         raw: String, normal: String, doc: VoiceDocument?,
@@ -39,29 +45,37 @@ internal class UnifiedSpeech {
     ): VoiceResult {
         val line = CorrectionGrammar.clean(raw)
         val prior = speech?.takeIf { it.after == doc && it.value.length <= CORRECTION_LIMIT }
-        val pending = clarification?.takeIf { it.doc == doc }
-        val hadPending = clarification != null
+        val pending = clarification
+        val waiting = awaitingAnswer
         clarification = null
+        expiredAnswer = false
         fun hold(reason: String) = VoiceResult.Hold(reason, raw)
         if (line in undoWords) return undoFor(doc)?.let { VoiceResult.Edit(it, true) }
             ?: hold("没有可核对的上一步，原文未动")
         if (VoiceSemantics.literal(raw)) return VoiceResult.Insert(raw.removePrefix("听写，").removePrefix("听写,"))
-        if (hadPending && line in setOf("确认", "确定", "确认修改")) {
-            if (pending == null) return hold("原文已变化，请重新说明修改")
-            if (pending.action == VoiceResult.FollowUp.ORDINAL) {
-                clarification = pending
-                return hold("请说第几处或第几段")
-            }
-            return DocumentSpeech.resolve(pending.command, doc, confirmedWindow = true) ?: hold("请说完整的修改要求")
-        }
-        if (pending?.action == VoiceResult.FollowUp.ORDINAL && Regex("第[一二三四五六七八九十0-9]+[段个处次]").matches(line)) {
-            val rest = pending.command.removePrefix("把").removePrefix("将")
-            return DocumentSpeech.resolve("把" + line + "的" + rest, doc) ?: hold("请说完整的修改要求")
+        val number = answer.matchEntire(line)
+        if (waiting && (number != null || line in confirmations || line in refusals)) {
+            expiredAnswer = true
+            if (line in refusals) return hold("已取消修改")
+            if (pending == null || doc == null || pending.choices.first().before != doc) return hold("原修改已失效，请重新说明")
+            fun retry(reason: String): VoiceResult.Hold = pending.copy(reason = reason).also { clarification = it }
+            val choices = pending.choices
+            val chosen = if (number == null) choices.singleOrNull() else {
+                val spoken = number.groupValues[1]
+                val n = spoken.toIntOrNull() ?: ("一二三四五六七八九十".indexOf(spoken) + 1)
+                if (number.groupValues[2] == "段") {
+                    if (!doc.complete || doc.selected) return retry("请说可见范围内的第几处")
+                    val row = Regex("[^\r\n]+").findAll(doc.text).filterNot { it.value.isBlank() }.elementAtOrNull(n - 1)
+                    choices.singleOrNull { row != null && it.at in row.range && it.end <= row.range.last + 1 }
+                } else choices.getOrNull(n - 1)
+            } ?: return retry("请说第几处，共 " + choices.size + " 处")
+            if (chosen.old == chosen.value) return hold("原文已是这个内容")
+            return VoiceResult.Edit(chosen)
         }
         val writing = WritingIntent.request(raw)
         if (writing == null) {
             DocumentSpeech.resolve(raw, doc)?.let {
-                if (it is VoiceResult.Hold && doc != null && it.followUp != null) clarification = Pending(doc, line, it.followUp)
+                if (it is VoiceResult.Hold && it.choices.isNotEmpty()) clarification = it
                 return it
             }
             if (doc?.selected == true && selectionRequest.containsMatchIn(line)) {
@@ -121,6 +135,9 @@ internal class UnifiedSpeech {
     }
 
     companion object {
+        private val answer = Regex("^第([一二三四五六七八九十]|[1-9][0-9]?)([段个处次])$")
+        private val confirmations = setOf("确认", "确定", "确认修改")
+        private val refusals = setOf("取消", "取消修改", "不要", "算了", "不改了", "不用了")
         private val undoWords = setOf("撤销", "撤消", "撤销修改", "撤销纠错", "撤回上一步", "撤回刚刚的修改")
         private val selectionRequest = Regex("^(?:请|帮我|麻烦|把选中(?:的文字)?|把这段)*(?:润色|精简|缩短|扩写|改写|翻译|改得|纠正|调整语气)")
         private val hints = Regex("通知|稿子|公告|邮件|起草|整理成|开头写|润色|换成|改成|替换|删除|插入|更正|不对|撤回|改一下")

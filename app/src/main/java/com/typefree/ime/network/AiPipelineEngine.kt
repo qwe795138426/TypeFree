@@ -450,6 +450,7 @@ class AiPipelineEngine(
         editorDraft: String = "",
         targetPackage: String = "",
         routeSpeech: Boolean = false,
+        transcriptOnly: Boolean = false,
         onStageChanged: (PipelineStage) -> Unit = {}
     ): Result<PipelineExecutionResult> = withContext(Dispatchers.IO) {
         val startMs = System.currentTimeMillis()
@@ -521,6 +522,7 @@ class AiPipelineEngine(
                     targetPackage = targetPackage,
                     startMs = startMs,
                     routeSpeech = routeSpeech,
+                    transcriptOnly = transcriptOnly,
                     onStageChanged = onStageChanged
                 )
             }
@@ -586,7 +588,7 @@ class AiPipelineEngine(
                     }
 
                     // Voice Snippet 0ms Instant Expansion (before calling Stage 2 LLM)
-                    if (effectiveIntent == VoiceIntentMode.DICTATE) {
+                    if (!transcriptOnly && effectiveIntent == VoiceIntentMode.DICTATE) {
                         SnippetMatcher.matchVoiceTranscript(rawTranscript, settings.snippets)?.let { matched ->
                             if (!SnippetMatcher.isDesktopOnlySnippetContent(matched.content)) {
                                 val expandedText = SnippetMatcher.expandPhraseTemplate(matched.content).text
@@ -609,7 +611,7 @@ class AiPipelineEngine(
                     val sttBadge = resolveCloudSttDisplayBadge(sttCfg)
 
                     // If Speak-to-Edit / Help-me-write / Translate is active, LLM MUST run
-                    if (!requiresGenerativeLlm && (!settings.llmConfig.enabled ||
+                    if (!requiresGenerativeLlm && (transcriptOnly || !settings.llmConfig.enabled ||
                         (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript)))) {
                         val elapsed = (System.currentTimeMillis() - startMs) + if (usedLiveStream) sttTailWaitMs else 0L
                         val directLabel = if (sttCfg.protocol == SttProtocol.GEMINI_LIVE_WS) {
@@ -923,6 +925,7 @@ class AiPipelineEngine(
         targetPackage: String = "",
         startMs: Long,
         routeSpeech: Boolean,
+        transcriptOnly: Boolean,
         onStageChanged: (PipelineStage) -> Unit
     ): Result<PipelineExecutionResult> {
         var asrUsedLocal = plan.asr is AsrRoute.Local
@@ -1005,7 +1008,7 @@ class AiPipelineEngine(
         }
 
         // Voice Snippet 0ms Instant Expansion (runs even on local raw passthrough)
-        if (effectiveIntent == VoiceIntentMode.DICTATE) {
+        if (!transcriptOnly && effectiveIntent == VoiceIntentMode.DICTATE) {
             SnippetMatcher.matchVoiceTranscript(rawTranscript, settings.snippets)?.let { matched ->
                 if (!SnippetMatcher.isDesktopOnlySnippetContent(matched.content)) {
                     val expandedText = SnippetMatcher.expandPhraseTemplate(matched.content).text
@@ -1028,7 +1031,7 @@ class AiPipelineEngine(
             }
         }
 
-        val route = if (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript)) TextRoute.RawPassthrough else plan.text
+        val route = if (transcriptOnly || (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript))) TextRoute.RawPassthrough else plan.text
         return when (val textRoute = route) {
             is TextRoute.RawPassthrough -> {
                 val elapsed = (System.currentTimeMillis() - startMs) + if (usedLiveStream) sttTailWaitMs else 0L

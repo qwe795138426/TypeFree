@@ -85,8 +85,7 @@ internal class VoiceEditor(
 internal sealed interface VoiceResult {
     data class Insert(val text: String, val undoText: String? = null) : VoiceResult
     data class Edit(val patch: VoicePatch, val undo: Boolean = false) : VoiceResult
-    enum class FollowUp { ORDINAL, CONFIRM_WINDOW }
-    data class Hold(val reason: String, val draft: String, val followUp: FollowUp? = null) : VoiceResult
+    data class Hold(val reason: String, val draft: String, val choices: List<VoicePatch> = emptyList()) : VoiceResult
 }
 
 /** Ground explicit commands locally. Ordinals count non-blank paragraphs or literal matches,
@@ -100,7 +99,7 @@ internal object DocumentSpeech {
     private val fields = mapOf("地点" to "地点|地址|场地", "地址" to "地点|地址", "联系人" to "联系人|负责人", "负责人" to "联系人|负责人")
     private fun unquote(s: String) = s.trim(' ', '，', ',').removeSurrounding("“", "”").removeSurrounding("「", "」").removeSurrounding("\"")
 
-    fun resolve(raw: String, doc: VoiceDocument?, confirmedWindow: Boolean = false): VoiceResult? {
+    fun resolve(raw: String, doc: VoiceDocument?): VoiceResult? {
         val line = CorrectionGrammar.clean(raw)
         if (VoiceSemantics.literal(raw) || reported.containsMatchIn(line)) return null
         val normalized = line.replaceFirst(prefix, "").removePrefix("那个").removePrefix("那句").removePrefix("那处")
@@ -148,18 +147,38 @@ internal object DocumentSpeech {
             anchor in fields -> Regex("(?:" + fields.getValue(anchor) + ")[：:是 ]+([^，。；\\s]+)").findAll(body).map { it.groups[1]!!.range }.toList()
             else -> body.indices.filter { body.startsWith(anchor, it) }.map { it until it + anchor.length }
         }
-        val range = when {
-            last -> ranges.lastOrNull()
-            !paragraph && index != null -> ranges.getOrNull(index - 1)
-            ranges.size > 1 -> return VoiceResult.Hold("找到 "+ranges.size+" 处「"+anchor+"」，请说第几处或第几段", raw, VoiceResult.FollowUp.ORDINAL)
-            else -> ranges.singleOrNull()
-        } ?: return hold(if (d.complete) "没找到对应原文，请补充原词或段落" else "只能读取部分原文，未找到目标，可选中原词重说")
-        val old = body.substring(range)
-        if (d.selectionOnly && old != body) return hold("只能读取选区，请直接选中原词")
-        if (!d.complete && !d.selected && !confirmedWindow) return VoiceResult.Hold(
-            "仅可见局部，修改「" + old.take(20) + "」？说确认或继续听写", raw, VoiceResult.FollowUp.CONFIRM_WINDOW)
-        if (old.length > CORRECTION_LIMIT || value.length > CORRECTION_LIMIT || old == value ||
-            (!d.selected && old.length == d.text.length)) return hold("请指定更小的修改范围")
-        return VoiceResult.Edit(VoicePatch(d, from + range.first, old, value))
+        val candidates = when {
+            last -> ranges.takeLast(1)
+            !paragraph && index != null -> listOfNotNull(ranges.getOrNull(index - 1))
+            else -> ranges
+        }
+        if (candidates.isEmpty()) return hold(if (d.complete) "没找到对应原文，请补充原词或段落" else "只能读取部分原文，未找到目标，可选中原词重说")
+        if (candidates.size > 99) return hold("匹配太多，请多说几个原字")
+        val patches = candidates.map { range ->
+            val old = body.substring(range)
+            if (d.selectionOnly && old != body) return hold("只能读取选区，请直接选中原词")
+            if (old.length > CORRECTION_LIMIT || value.length > CORRECTION_LIMIT ||
+                (!d.selected && old.length == d.text.length)) return hold("请指定更小的修改范围")
+            VoicePatch(d, from + range.first, old, value)
+        }
+        val local = !d.complete && !d.selected
+        if (patches.size > 1) {
+            if (local) {
+                // Number only the alternatives actually shown, never guess a document ordinal.
+                if (patches.size > 3) return hold("可见范围有多处，请补充原词前后文")
+                val preview = patches.mapIndexed { i, p ->
+                    val left = d.text.take(p.at).takeLast(3)
+                    val right = d.text.drop(p.end).take(3)
+                    (i + 1).toString() + left + "「" + p.old.take(8) + "」" + right
+                }.joinToString(" ").replace('\n', ' ')
+                return VoiceResult.Hold("可见片段：" + preview + "，请说第几处或补充原词", raw, patches)
+            }
+            val how = if (paragraph || d.selected) "请说第几处" else "请说第几处或第几段"
+            return VoiceResult.Hold("找到" + patches.size + " 处「" + anchor.take(20) + "」，" + how, raw, patches)
+        }
+        val patch = patches.single()
+        if (patch.old == patch.value) return hold("原文已是这个内容")
+        if (local) return VoiceResult.Hold("仅可见局部，修改「" + patch.old.take(20) + "」？说确认或继续听写", raw, patches)
+        return VoiceResult.Edit(patch)
     }
 }

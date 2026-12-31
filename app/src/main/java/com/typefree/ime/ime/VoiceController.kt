@@ -1,6 +1,8 @@
 package com.typefree.ime.ime
 
 import android.view.inputmethod.InputConnection
+import com.typefree.ime.reading.ReadingPreview
+import com.typefree.ime.reading.ReadingSpeech
 
 import com.typefree.core.offline.AiTask
 import com.typefree.core.offline.AsrRoute
@@ -81,6 +83,8 @@ class VoiceController(
         var selection = ""
         var token = -1
         var pauses: PauseStream? = null
+        var reading: ReadingPreview.Marker? = null
+        var readingHint: String? = null
     }
     @Volatile private var voiceGeneration = RecordingOwner(null)
 
@@ -105,6 +109,7 @@ class VoiceController(
         return true
     }
 
+    internal var readingEditor: () -> String? = { null }
     private val speech = UnifiedSpeech()
     private var editorComposing = false
     private fun canRevise() = !editorComposing && !host.stateFlow.value.isFlypyComposing &&
@@ -125,6 +130,8 @@ class VoiceController(
         field = owner.binding
         owner.token = host.stateFlow.value.inputSessionToken
         owner.selection = selection
+        owner.readingHint = readingEditor()
+        owner.reading = owner.readingHint?.let(ReadingPreview::begin)
         owner.document = VoiceDocument.read(ic)
     }
 
@@ -166,6 +173,7 @@ class VoiceController(
     private var drainingStream: StreamingAsrSession? = null
 
     private fun invalidateRecording() {
+        ReadingPreview.cancel(voiceGeneration.reading)
         voiceGeneration.pauses?.cancel()
         voiceGeneration = RecordingOwner(null)
         drainingStream?.cancel()
@@ -652,7 +660,8 @@ class VoiceController(
         val unified = intentMode == VoiceIntentMode.DICTATE || intentMode == VoiceIntentMode.SPEAK_TO_EDIT
         if (unified) {
             prepareSpeech(owner, liveSelected)
-            if (!checkBinding(owner) || owner.token != host.stateFlow.value.inputSessionToken) return
+            if (!checkBinding(owner) || owner.token != host.stateFlow.value.inputSessionToken ||
+                (owner.readingHint != null && owner.reading == null)) return
         }
         val resolvedStartIntent = if (unified) VoiceIntentMode.DICTATE else intentMode
         preSessionSurroundingContext = if (unified) "" else host.readSurroundingBeforeCursor(80)
@@ -682,7 +691,7 @@ class VoiceController(
         )
         // Without a verified anchor use the same streaming preview, then ordinary commitText.
         val liveAnchor = owner.document?.takeIf { it.complete && it.start >= 0 && !it.selected }?.start
-        val enableLiveWrite = liveAnchor != null && StreamingComposer.shouldEnableLiveWrite(
+        val enableLiveWrite = owner.readingHint == null && !speech.awaitingAnswer && liveAnchor != null && StreamingComposer.shouldEnableLiveWrite(
             settings = settingsSnap,
             intentMode = resolvedStartIntent,
             effectiveSelectedText = effectiveSelected,
@@ -947,6 +956,7 @@ class VoiceController(
     }
 
     fun cancelRecordingOrProcessing() {
+        speech.cancelChoice()
         val cancelledSid = activeVoiceSessionSid
         activeVoiceSessionSid = ""
         activeSessionHadStreamFallback = false
@@ -1198,6 +1208,14 @@ class VoiceController(
         }
     }
 
+    private fun discardReading(owner: RecordingOwner, cancel: Boolean = true) {
+        if (cancel) ReadingPreview.cancel(owner.reading)
+        if (owner !== voiceGeneration) return
+        activeVoiceSessionSid = ""
+        host.stateFlow.update { it.copy(voicePhase = VoicePhase.Idle, streamingPartialPreview = "",
+            liveWriteStatus = LiveWriteUiStatus.INACTIVE, hasCachedAudioForRetry = false) }
+    }
+
     private fun rememberFailedAudio(file: File, intent: VoiceIntentMode?, language: String?): Boolean {
         val state = host.stateFlow.value
         val selection = host.readSelectedTextSafely()
@@ -1220,6 +1238,11 @@ class VoiceController(
         sessionSid: String = activeVoiceSessionSid.ifBlank { ImeDiagnosticLogger.nextShortSessionId() }
     ) {
         if (!checkBinding(owner) || owner.delivered) return
+        if (owner.readingHint != null && (owner.readingHint != readingEditor() ||
+                owner.reading?.let(ReadingPreview::valid) != true)) {
+            discardReading(owner)
+            return
+        }
         val settings = host.repository.settings.value
         val snapshot = host.stateFlow.value
         val targetPkg = snapshot.targetPackage
@@ -1326,6 +1349,7 @@ class VoiceController(
             targetAppName = targetAppName,
             selectedText = "",
             routeSpeech = unified,
+            transcriptOnly = unified && (owner.reading != null || speech.awaitingAnswer),
             surroundingBeforeCursor = surroundingContext,
             intentMode = resolvedIntent,
             translateTargetLanguage = targetTranslateLang.ifBlank { settings.activeTranslateTarget },
@@ -1356,6 +1380,21 @@ class VoiceController(
         if (!claimRecordingFinal(owner)) return
         pipelineResult.fold(
             onSuccess = { exec ->
+                val marker = owner.reading
+                if (marker != null) {
+                    if (owner.token != host.stateFlow.value.inputSessionToken || privateField() ||
+                        owner.readingHint != readingEditor() || !ReadingPreview.valid(marker)) {
+                        discardReading(owner)
+                        return
+                    }
+                    val operation = if (unified) ReadingSpeech.operation(exec.rawTranscript) else null
+                    if (operation != null) {
+                        // Release IME state before a synchronous Activity callback hides the keyboard.
+                        discardReading(owner, cancel = false)
+                        ReadingPreview.finish(marker, operation)
+                        return
+                    }
+                }
                 val editor = owner.binding.get()?.let { ic -> VoiceEditor.android(ic) {
                     stillBound(owner) && owner.token == host.stateFlow.value.inputSessionToken && canRevise()
                 } }
@@ -1378,6 +1417,10 @@ class VoiceController(
                 } else VoiceResult.Insert(exec.finalOutput)
                 currentCoroutineContext().ensureActive()
                 if (!checkBinding(owner)) return
+                if (marker != null && (owner.readingHint != readingEditor() || !ReadingPreview.finish(marker, null))) {
+                    discardReading(owner)
+                    return
+                }
                 if (privateField() || (unified && owner.token != host.stateFlow.value.inputSessionToken)) {
                     cancelRecordingOrProcessing()
                     return
@@ -1794,6 +1837,12 @@ class VoiceController(
         val error = state.voicePhase as? VoicePhase.Error ?: return
         if (!error.canRetryAudio || wavOwner?.isCompleted == false) return
         val manual = host.repository.settings.value.manualIncognitoMode
+        val previous = voiceGeneration
+        if (previous.readingHint != readingEditor() || (previous.readingHint != null &&
+                previous.reading?.let(ReadingPreview::valid) != true)) {
+            dismissErrorBanner()
+            return
+        }
         val ticket = recovery.current(state, manual)?.let { pending ->
             val draft = if (pending.intent == VoiceIntentMode.HELP_ME_WRITE) host.readFullEditorTextSafely() else ""
             if (pending.intent == VoiceIntentMode.HELP_ME_WRITE && pending.draft != state.currentEditorText) {
@@ -1831,6 +1880,8 @@ class VoiceController(
 
     fun dismissErrorBanner() {
         if (host.stateFlow.value.voicePhase !is VoicePhase.Error) return
+        speech.cancelChoice()
+        ReadingPreview.cancel(voiceGeneration.reading)
         recovery.clear()
         host.performKeyFeedback(strong = false)
         host.stateFlow.update {
@@ -2300,6 +2351,7 @@ class VoiceController(
     }
 
     fun stopRecordingOnTabSwitchOrWindowHidden() {
+        speech.cancelChoice()
         host.stateFlow.update { state ->
             val error = state.voicePhase as? VoicePhase.Error
             if (error?.recoveryText.isNullOrEmpty()) state else state.copy(voicePhase = VoicePhase.Idle)

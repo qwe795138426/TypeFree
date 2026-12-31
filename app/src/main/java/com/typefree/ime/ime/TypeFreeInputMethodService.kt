@@ -140,7 +140,12 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
         audioRecorderProvider = { audioRecorder },
         onExternalCommitToEngine = { text -> typingController.recordExternalCommit(text) },
         onResetComposing = { typingController.resetComposing() }
-    )
+    ).apply {
+        readingEditor = {
+            val info = currentInputEditorInfo
+            com.typefree.ime.reading.ReadingPreview.hint(packageName, info?.packageName, info?.privateImeOptions)
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
