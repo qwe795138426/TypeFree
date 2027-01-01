@@ -111,6 +111,11 @@ fun VoiceAiStudioScreen(
     onOpenInsights: () -> Unit = {},
     onSubTabChanged: ((Int) -> Unit)? = null
 ) {
+    var showSyntheticPilot by remember { mutableStateOf(false) }
+    if (com.typefree.ime.BuildConfig.SEMANTIC_PILOT_TRIAL && showSyntheticPilot) {
+        PilotScreen(repository.settings) { showSyntheticPilot = false }
+        return
+    }
     val settings by repository.settings.collectAsState()
     val registrySnapshot = rememberLocalModelRegistrySnapshot()
     val readiness = remember(settings, registrySnapshot) {
@@ -188,6 +193,9 @@ fun VoiceAiStudioScreen(
                 }
             }
 
+            if (com.typefree.ime.BuildConfig.SEMANTIC_PILOT_TRIAL) TextButton(onClick = { showSyntheticPilot = true }) {
+                Text(tr("DeepSeek 合成评测 · 仅测试版", "DeepSeek synthetic test · test build", "DeepSeek 合成評測 · 僅測試版"))
+            }
             SpringSegmentedControl(
                 options = listOf(
                     tr("语音与热词", "Voice & Hotwords", "語音與熱詞"),

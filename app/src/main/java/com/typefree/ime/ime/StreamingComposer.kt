@@ -204,7 +204,11 @@ class StreamingComposer(
     val uiStatus: LiveWriteUiStatus
         get() = when (state) {
             State.Live, State.Finishing, State.Polishing -> {
-                if (wasFrozenDuringSession) LiveWriteUiStatus.FROZEN else LiveWriteUiStatus.WRITING
+                when {
+                    wasFrozenDuringSession -> LiveWriteUiStatus.FROZEN
+                    editorBridge is InputConnectionEditorBridge -> LiveWriteUiStatus.INACTIVE
+                    else -> LiveWriteUiStatus.WRITING
+                }
             }
             State.Frozen -> LiveWriteUiStatus.FROZEN
             State.Idle, State.Done -> LiveWriteUiStatus.INACTIVE
@@ -244,10 +248,10 @@ class StreamingComposer(
         transcript: LiveTranscript,
         forceFlush: Boolean = false
     ): Boolean {
+        // Composing spans are visible to other apps. The controller shows unrouted
+        // InputConnection frames only in the IME preview, including ASR finalized clauses.
+        if (state != State.Live || editorBridge is InputConnectionEditorBridge) return false
         latestObservedTranscript = transcript
-        if (state != State.Live) {
-            return false
-        }
 
         val targetFinal = transcript.finalized
         val targetInterim = transcript.interim
@@ -580,7 +584,8 @@ class StreamingComposer(
         fullRawTranscript: String = latestObservedTranscript.fullText
     ): ComposerFinalizeOutcome {
         if (state == State.Live || state == State.Frozen) {
-            onRecordingFinished(finalRawTranscript = fullRawTranscript, needsPolishing = true)?.let { return it }
+            val verified = if (editorBridge is InputConnectionEditorBridge) writtenRawText else fullRawTranscript
+            onRecordingFinished(finalRawTranscript = verified, needsPolishing = true)?.let { return it }
         }
         if (state != State.Polishing) return ComposerFinalizeOutcome(false, false, "", "", null)
 

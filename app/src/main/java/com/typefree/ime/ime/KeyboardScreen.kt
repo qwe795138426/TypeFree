@@ -217,7 +217,9 @@ fun KeyboardScreen(
                 .background(topDividerColor)
         )
 
-        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+        val voiceReview = (uiState.voicePhase as? VoicePhase.Processing)?.review?.takeUnless { uiState.isIncognitoMode || settings.manualIncognitoMode }
+        if (voiceReview != null) VoiceReviewPanel(voiceReview, Modifier.fillMaxWidth().weight(1f))
+        else Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
             Column(
                 modifier = Modifier.fillMaxSize().zIndex(if (uiState.isClipboardOpen) 0f else 2f)
                     .graphicsLayer { alpha = if (uiState.isArcTranslateActive || uiState.isClipboardOpen) 0f else 1f }

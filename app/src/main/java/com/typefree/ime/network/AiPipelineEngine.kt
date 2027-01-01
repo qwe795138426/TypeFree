@@ -109,7 +109,10 @@ internal data class ChatCallOutcome(
     val tokenUsage: TokenUsage? = null,
     val modelName: String = "",
     val ttftMs: Long = 0L,
-    val genMs: Long = 0L
+    val genMs: Long = 0L,
+    // modelName is the request configuration, never proof of provider identity.
+    val reportedModel: String? = null,
+    val reportedCompletion: ReportedCompletion = ReportedCompletion.NoUsage
 )
 
 class AiPipelineEngine(
@@ -126,9 +129,15 @@ class AiPipelineEngine(
     private val lastPrewarmedByOrigin = ConcurrentHashMap<String, Long>()
     private val activeLocalCompletionJob = AtomicReference<Job?>(null)
 
-    private fun resolveHttpClientForCall(callTimeoutMs: Long?): OkHttpClient {
+    private fun resolveHttpClientForCall(callTimeoutMs: Long?, strictFinal: Boolean = false): OkHttpClient {
         if (callTimeoutMs == null || callTimeoutMs <= 0L) return httpClient
-        return httpClient.newBuilder()
+        return httpClient.newBuilder().apply {
+            if (strictFinal) {
+                retryOnConnectionFailure(false)
+                followRedirects(false)
+                followSslRedirects(false)
+            }
+        }
             .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
             .build()
@@ -610,9 +619,8 @@ class AiPipelineEngine(
 
                     val sttBadge = resolveCloudSttDisplayBadge(sttCfg)
 
-                    // If Speak-to-Edit / Help-me-write / Translate is active, LLM MUST run
-                    if (!requiresGenerativeLlm && (transcriptOnly || !settings.llmConfig.enabled ||
-                        (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript)))) {
+                    // Unified speech owns the only text step after ASR, not a preliminary polish.
+                    if (!requiresGenerativeLlm && (routeSpeech || transcriptOnly || !settings.llmConfig.enabled)) {
                         val elapsed = (System.currentTimeMillis() - startMs) + if (usedLiveStream) sttTailWaitMs else 0L
                         val directLabel = if (sttCfg.protocol == SttProtocol.GEMINI_LIVE_WS) {
                             "Gemini Live 智能流式"
@@ -1031,7 +1039,7 @@ class AiPipelineEngine(
             }
         }
 
-        val route = if (transcriptOnly || (routeSpeech && com.typefree.ime.ime.UnifiedSpeech.preserveRaw(rawTranscript))) TextRoute.RawPassthrough else plan.text
+        val route = if (transcriptOnly || routeSpeech) TextRoute.RawPassthrough else plan.text
         return when (val textRoute = route) {
             is TextRoute.RawPassthrough -> {
                 val elapsed = (System.currentTimeMillis() - startMs) + if (usedLiveStream) sttTailWaitMs else 0L
@@ -1754,6 +1762,48 @@ class AiPipelineEngine(
         val config = resolveEffectiveLlmConfig(settings)
         if (config.apiKey.isBlank() && !isLocalEndpoint(config.baseUrl)) return@withContext null
         executeLlmChatWithDiagnostics(config.copy(temperature = 0f), system, user, callTimeoutMs = 15_000L).text
+    }
+
+    // Resolve the existing text route only once the separate consent and cost gates pass.
+    internal fun matchesPilotRoute(settings: AppSettings): Boolean {
+        if (settings.manualIncognitoMode || !settings.useSurroundingContext ||
+            settings.offlineConfig.mode != OfflineMode.OFF || settings.pipelineMode != PipelineMode.DUAL_STAGE) return false
+        val selected = settings.llmConfig
+        val plan = resolveRoutePlan(AiTask.TEXT_TRANSFORM, settings)
+        if (!plan.egressAllowed || plan.text !is TextRoute.Cloud) return false
+        val effective = resolveEffectiveLlmConfig(settings)
+        // No fallback to a different credential slot, even with the same name and URL.
+        if (effective !== selected || EndpointResolver.isGeminiNativeHttpUrl(effective.baseUrl)) return false
+        return true
+    }
+
+    /** No slots, styles, compatibility retries or prose cleaning. A valid JSON fragment is
+     * not sufficient when the provider marked its response as truncated. */
+    internal suspend fun semanticFinal(settings: AppSettings, user: String): ChatCallOutcome = withContext(Dispatchers.IO) {
+        val plan = resolveRoutePlanEnsuringLocalService(AiTask.TEXT_TRANSFORM, settings)
+        val system = com.typefree.ime.ime.SemanticTurn.systemFor(user)
+        val route = plan.text
+        if (route is TextRoute.Local) {
+            val result = executeLocalSlmPrompt(route.modelId, AiTask.TEXT_TRANSFORM.name,
+                LocalPromptPair(system, user, maxTokens = 2048), temperature = 0f,
+                priority = PRIORITY_EDIT_WRITE, incognito = true).getOrThrow()
+            check(!result.isMock && result.totalTokens < 2048)
+            return@withContext ChatCallOutcome(result.text, "", modelName = route.modelId)
+        }
+        check(plan.egressAllowed && route !is TextRoute.Blocked && route !is TextRoute.RawPassthrough)
+        val direct = route is TextRoute.CloudMultimodalTextFallback || settings.pipelineMode == PipelineMode.MULTIMODAL_DIRECT
+        val mm = settings.multimodalConfig
+        check(direct || settings.llmConfig.enabled)
+        val cfg = if (direct) LlmConfig(baseUrl = mm.baseUrl, model = mm.model, apiKey = mm.apiKey, thinkingMode = mm.thinkingMode)
+            else resolveEffectiveLlmConfig(settings)
+        check(cfg.apiKey.isNotBlank() || isLocalEndpoint(cfg.baseUrl))
+        if ((direct && mm.protocol == MultimodalProtocol.GEMINI_NATIVE) || EndpointResolver.isGeminiNativeHttpUrl(cfg.baseUrl)) {
+            val gemini = if (direct) mm else MultimodalConfig(baseUrl = cfg.baseUrl, model = cfg.model,
+                apiKey = cfg.apiKey, thinkingMode = cfg.thinkingMode)
+            callGeminiTextOnlyWithDiagnostics(gemini.copy(temperature = 0f), "$system\n\n$user",
+                maxOutputTokens = 2048, callTimeoutMs = 9000L, strictFinal = true)
+        } else callOpenAiChatCompletionWithDiagnostics(cfg.copy(temperature = 0f), system, user,
+            callTimeoutMs = 9000L, strictFinal = true)
     }
 
     internal suspend fun draftContinuousSpeech(settings: AppSettings, instructions: String): String =
@@ -3473,7 +3523,8 @@ class AiPipelineEngine(
         imageJpegBase64: String = "",
         onThinkingStarted: (() -> Unit)? = null,
         onStreamingTextUpdate: ((String) -> Unit)? = null,
-        callTimeoutMs: Long? = null
+        callTimeoutMs: Long? = null,
+        strictFinal: Boolean = false
     ): ChatCallOutcome {
         val url = EndpointResolver.resolveChatEndpoint(config.baseUrl)
         val includeTemp = !isSamplingTemperatureDeprecated(config.model)
@@ -3481,8 +3532,10 @@ class AiPipelineEngine(
         val streamOptionsKey = "${config.baseUrl.trim().lowercase()}|${config.model.trim().lowercase()}"
         var useStreamOptions = useStream && streamOptionsKey !in unsupportedStreamOptionsKeys
         val traceLines = mutableListOf<String>()
-        traceLines.add("POST $url")
-        traceLines.add("Model=${config.model.trim()} | ThinkingMode=${config.thinkingMode.name} | Stream=$useStream")
+        if (!strictFinal) {
+            traceLines.add("POST $url")
+            traceLines.add("Model=${config.model.trim()} | ThinkingMode=${config.thinkingMode.name} | Stream=$useStream")
+        }
 
         fun buildBody(
             withTemp: Boolean,
@@ -3572,12 +3625,12 @@ class AiPipelineEngine(
                 reqBuilder.header("Authorization", "Bearer ${config.apiKey.trim()}")
             }
             val t0 = System.nanoTime()
-            resolveHttpClientForCall(callTimeoutMs).newCall(reqBuilder.build()).execute().use { resp ->
+            resolveHttpClientForCall(callTimeoutMs, strictFinal).newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code !in 200..299 || !attemptStream) {
                     val headerMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     val text = resp.body?.string().orEmpty()
                     val totalMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(headerMs)
-                    if (resp.code in 200..299) {
+                    if (strictFinal || resp.code in 200..299) {
                         traceLines.add("#$attemptNo [$paramTag] -> HTTP ${resp.code} (${totalMs} ms)")
                     } else {
                         traceLines.add("#$attemptNo [$paramTag] -> HTTP ${resp.code} (${totalMs} ms): ${extractErrorDetail(text)}")
@@ -3617,6 +3670,7 @@ class AiPipelineEngine(
             thinkingOverride = null
         )
         var (code, respText, streamOutcome) = sendOnce(initialBody, useStream)
+        if (strictFinal && code !in 200..299) throw IOException("Voice final HTTP $code")
 
         // Short-circuit immediately when an endpoint rejects multimodal image_url/array content with HTTP 400/415/422
         // so we NEVER run thinking-hint fallback retries or pollute unsupportedThinkingHintKeys, and remember it!
@@ -3717,7 +3771,8 @@ class AiPipelineEngine(
         if (streamOutcome != null) {
             return streamOutcome
         }
-        val parsedText = parseOpenAiChatResponse(respText)
+        val envelope = if (strictFinal) strictPublicFinal(respText) else null
+        val parsedText = envelope?.text ?: parseOpenAiChatResponse(respText)
         val parsedUsage = extractOpenAiTokenUsageFromBody(respText)
             ?: TokenUsage.estimateFromTexts("$systemPrompt\n$userPrompt", parsedText)
         (extractUsageDiagnostics(respText) ?: formatTokenUsageDiagnostics(parsedUsage))?.let {
@@ -3727,7 +3782,9 @@ class AiPipelineEngine(
             text = parsedText,
             diagnosticLog = traceLines.joinToString("\n"),
             tokenUsage = parsedUsage,
-            modelName = config.model.trim()
+            modelName = config.model.trim(),
+            reportedModel = envelope?.reportedModel,
+            reportedCompletion = envelope?.completion ?: ReportedCompletion.NoUsage
         )
     }
 
@@ -3786,7 +3843,8 @@ class AiPipelineEngine(
         maxOutputTokens: Int? = null,
         onThinkingStarted: (() -> Unit)? = null,
         onStreamingTextUpdate: ((String) -> Unit)? = null,
-        callTimeoutMs: Long? = null
+        callTimeoutMs: Long? = null,
+        strictFinal: Boolean = false
     ): ChatCallOutcome {
         val parts = JsonArray().apply {
             add(JsonObject().apply {
@@ -3807,7 +3865,8 @@ class AiPipelineEngine(
             maxOutputTokens = maxOutputTokens,
             onThinkingStarted = onThinkingStarted,
             onStreamingTextUpdate = onStreamingTextUpdate,
-            callTimeoutMs = callTimeoutMs
+            callTimeoutMs = callTimeoutMs,
+            strictFinal = strictFinal
         )
     }
 
@@ -3817,7 +3876,8 @@ class AiPipelineEngine(
         maxOutputTokens: Int? = null,
         onThinkingStarted: (() -> Unit)? = null,
         onStreamingTextUpdate: ((String) -> Unit)? = null,
-        callTimeoutMs: Long? = null
+        callTimeoutMs: Long? = null,
+        strictFinal: Boolean = false
     ): ChatCallOutcome {
         val useStream = onStreamingTextUpdate != null
         val nonStreamUrl = EndpointResolver.resolveGeminiEndpoint(config.baseUrl, config.model, config.apiKey)
@@ -3878,7 +3938,7 @@ class AiPipelineEngine(
                 reqBuilder.header("x-goog-api-key", config.apiKey.trim())
             }
             val t0 = System.nanoTime()
-            resolveHttpClientForCall(callTimeoutMs).newCall(reqBuilder.build()).execute().use { resp ->
+            resolveHttpClientForCall(callTimeoutMs, strictFinal).newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code !in 200..299 || !attemptStream) {
                     val ms = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
                     val text = resp.body?.string().orEmpty()
@@ -3926,6 +3986,7 @@ class AiPipelineEngine(
             label = genConfig?.toString() ?: "bare",
             attemptStream = activeStream
         )
+        if (strictFinal && code !in 200..299) throw IOException("Voice final HTTP $code")
         if (activeStream && code in setOf(404, 405)) {
             activeStream = false
             activeUrl = nonStreamUrl
@@ -3964,7 +4025,14 @@ class AiPipelineEngine(
         if (streamOutcome != null) {
             return streamOutcome
         }
-        val parsedText = parseGeminiResponse(respText)
+        val parsedText = if (strictFinal) {
+            val candidate = JsonParser.parseString(respText).asJsonObject.getAsJsonArray("candidates").single().asJsonObject
+            require(candidate.get("finishReason")?.asString == "STOP")
+            candidate.getAsJsonObject("content").getAsJsonArray("parts").map { it.asJsonObject }
+                .filterNot { it.get("thought")?.asBoolean == true }.joinToString("") {
+                    it.getAsJsonPrimitive("text").also { value -> require(value.isString) }.asString
+                }
+        } else parseGeminiResponse(respText)
         val parsedUsage = extractGeminiTokenUsageFromBody(respText)
             ?: TokenUsage.estimateFromTexts(extractTextFromGeminiParts(parts), parsedText)
         formatTokenUsageDiagnostics(parsedUsage)?.let { traceLines.add(it) }

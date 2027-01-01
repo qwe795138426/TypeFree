@@ -191,7 +191,25 @@ class VoiceController(
     private var recordingPipeline: Job? = null
     private var drainingStream: StreamingAsrSession? = null
 
+    private fun openReview() = (host.stateFlow.value.voicePhase as? VoicePhase.Processing)?.review
+
+    private suspend fun awaitReview(card: VoiceReview, current: () -> Boolean): Int {
+        if (!current()) return -1
+        val phase = VoicePhase.Processing("请核对本次操作", card)
+        host.stateFlow.update { it.copy(voicePhase = phase, streamingPartialPreview = "") }
+        return try {
+            val result = withTimeoutOrNull(45_000L) { card.await() } ?: -1
+            if (host.stateFlow.value.voicePhase === phase && current()) result else -1
+        } finally {
+            card.dismiss()
+            host.stateFlow.update { state ->
+                if (state.voicePhase !== phase) state else state.copy(voicePhase = VoicePhase.Processing("正在核对…"))
+            }
+        }
+    }
+
     private fun invalidateRecording() {
+        openReview()?.dismiss()
         ReadingPreview.cancel(voiceGeneration.reading)
         voiceGeneration.pauses?.cancel()
         voiceGeneration = RecordingOwner(null)
@@ -673,7 +691,6 @@ class VoiceController(
         val settingsSnap = host.repository.settings.value
         val prevState = host.stateFlow.value
         val liveSelected = host.readSelectedTextSafely().ifBlank { prevState.rawSelectedText }
-        val effectiveSelected = if (prevState.ignoreSelectionForThisTurn) "" else liveSelected
         val unified = intentMode == VoiceIntentMode.DICTATE || intentMode == VoiceIntentMode.SPEAK_TO_EDIT
         if (unified) {
             prepareSpeech(owner, liveSelected)
@@ -706,18 +723,7 @@ class VoiceController(
             settings = settingsSnap,
             routePlan = startRoutePlan
         )
-        // Without a verified anchor use the same streaming preview, then ordinary commitText.
-        val liveAnchor = owner.document?.takeIf { it.complete && it.start >= 0 && !it.selected }?.start
-        val enableLiveWrite = owner.readingHint == null && !speech.awaitingAnswer && liveAnchor != null && StreamingComposer.shouldEnableLiveWrite(
-            settings = settingsSnap,
-            intentMode = resolvedStartIntent,
-            effectiveSelectedText = effectiveSelected,
-            hasStreamingSession = streamSession != null,
-            targetPackage = prevState.targetPackage,
-            isFloatingBubbleChannel = false,
-            routePlan = startRoutePlan
-        )
-
+        // Unified speech is preview-only. A later clause can still change the entire turn.
         if (unified && streamSession == null && settingsSnap.pipelineMode == PipelineMode.DUAL_STAGE &&
             startRoutePlan.asr != AsrRoute.None && prevState.tabMode == KeyboardTabMode.VOICE) {
             owner.pauses = PauseStream(WavAudioRecorder.SPEECH_RMS_THRESHOLD, recognize = { pcm ->
@@ -777,26 +783,15 @@ class VoiceController(
                 lastSessionHadStreaming = streamSession != null
                 micPressDownTimeMs = System.currentTimeMillis()
                 activeStreamingSession = streamSession
-                if (enableLiveWrite) {
-                    onResetComposing()
-                    val anchor = checkNotNull(liveAnchor)
-                    val composer = StreamingComposer(
-                        editorBridge = InputConnectionEditorBridge { owner.binding.get()?.takeIf { stillBound(owner) } }
-                    )
-                    composer.startSession(
-                        anchorCursor = anchor,
-                        smartDirectMode = StreamingComposer.isSmartDirectDictation(
-                            settings = settingsSnap,
-                            intentMode = resolvedStartIntent,
-                            routePlan = startRoutePlan
-                        )
-                    )
-                    activeComposer = composer
-                } else {
-                    activeComposer = null
-                }
-
                 if (streamSession != null) {
+                    // Track cursor movement even if it returns to the same offset before stop.
+                    // No host handle: cancelling/freezing this observer cannot finish composition.
+                    val doc = owner.document
+                    if (unified && doc != null && doc.complete && doc.start >= 0 && !doc.selected) {
+                        activeComposer = StreamingComposer(InputConnectionEditorBridge { null }).apply {
+                            startSession(doc.start)
+                        }
+                    }
                     streamingPreviewJob = host.scope.launch {
                         streamSession.transcript.collect { liveTranscript ->
                             if (!stillBound(owner) || activeStreamingSession !== streamSession) return@collect
@@ -804,19 +799,9 @@ class VoiceController(
                                 lastSessionFirstPartialMs =
                                     ((System.nanoTime() - lastSessionRecStartNano) / 1_000_000L).coerceAtLeast(1L)
                             }
-                            val composer = activeComposer
-                            if (composer != null && composer.isActive) {
-                                composer.onTranscriptUpdate(liveTranscript)
-                                host.stateFlow.update {
-                                    it.copy(
-                                        streamingPartialPreview = liveTranscript.fullText,
-                                        liveWriteStatus = composer.uiStatus
-                                    )
-                                }
-                            } else {
-                                host.stateFlow.update {
-                                    it.copy(streamingPartialPreview = liveTranscript.fullText)
-                                }
+                            if (!privateField() && owner === voiceGeneration) host.stateFlow.update { state ->
+                                if (stillBound(owner) && activeStreamingSession === streamSession)
+                                    state.copy(streamingPartialPreview = liveTranscript.fullText) else state
                             }
                         }
                     }
@@ -1308,25 +1293,10 @@ class VoiceController(
         }
         val finishRoutePlan = host.aiEngine.resolveRoutePlan(task = finishTask, settings = settings)
 
-        if (composer != null && composer.isActive) {
-            if (resolvedIntent != VoiceIntentMode.DICTATE) {
-                composer.cancelSession(rollbackWrittenText = true)
-                activeComposer = null
-            } else {
-                // Flush dictation, not a known edit command. For a pure command leave the
-                // existing live tail to the verified rollback/patch path below.
-                val finalRaw = preTranscribedText.orEmpty()
-                val dictated = BoundarySpeech.dictatedBeforeEdit(finalRaw)
-                if (dictated != "") {
-                    val flush = composer.onRecordingFinished(dictated ?: finalRaw, needsPolishing = true)
-                    if (flush?.failure != null) {
-                        activeComposer = null
-                        reportDraftFailure(flush, wavFile)
-                        return
-                    }
-                }
-            }
-        }
+        // Even a provider-finalized clause can be revised by speech later in the recording.
+        // No raw flush at stop. A non-unified mode change may still own a legacy draft.
+        if (composer != null && !unified) composer.cancelSession(rollbackWrittenText = true)
+        activeComposer = null
 
         val initialStage = when {
             finishRoutePlan.asr is AsrRoute.Local && !preTranscribedText.isNullOrBlank() -> PipelineStage.POLISHING_LLM
@@ -1429,26 +1399,41 @@ class VoiceController(
                         (!unified || settings == host.repository.settings.value) &&
                         (owner.document?.selectionOnly != true || selectionUnchanged(owner))
                 } }
-                val planned = if (unified && !exec.modeSummary.startsWith("口令展开")) {
-                    speech.route(exec.rawTranscript, exec.finalOutput, owner.document,
-                        classify = { query ->
-                            if (!stillBound(owner) || privateField() || settings != host.repository.settings.value) null
-                            else host.aiEngine.planContinuousSpeech(settings, query)
-                        },
-                        rewrite = { selected, instruction ->
-                            if (!settings.useSurroundingContext || host.stateFlow.value.ignoreSelectionForThisTurn ||
-                                !selectionUnchanged(owner) ||
-                                editor?.read() != owner.document || !stillBound(owner) ||
-                                privateField() || settings != host.repository.settings.value) null
-                            else host.aiEngine.runTextTransform(settings.copy(dictionary = emptyList()), activeStyle, selected,
-                                explicitInstruction = instruction, includePersonalSlots = false).getOrNull()?.finalOutput
-                        },
-                        generate = { instructions ->
-                            if (!stillBound(owner) || privateField() || settings != host.repository.settings.value ||
-                                (instructions != exec.rawTranscript && activeComposer == null && editor?.read() != owner.document)) ""
-                            else host.aiEngine.draftContinuousSpeech(settings, instructions)
-                        })
-                } else VoiceResult.Insert(exec.finalOutput)
+                val raw = exec.rawTranscript
+                val originalDoc = owner.document
+                val useModel = unified && marker == null && !exec.modeSummary.startsWith("口令展开") &&
+                    (settings.llmConfig.enabled || settings.pipelineMode == PipelineMode.MULTIMODAL_DIRECT ||
+                        finishRoutePlan.text is TextRoute.Local || finishRoutePlan.text is TextRoute.CloudMultimodalTextFallback)
+                fun unchanged() = stillBound(owner) && canRevise() && selectionUnchanged(owner) &&
+                    owner.token == host.stateFlow.value.inputSessionToken && settings == host.repository.settings.value &&
+                    !host.stateFlow.value.ignoreSelectionForThisTurn && originalDoc != null && editor?.read() == originalDoc
+                val semanticStart = System.nanoTime()
+                var reviewDismissed = false
+                val planned = when {
+                    !unified || exec.modeSummary.startsWith("口令展开") -> VoiceResult.Insert(exec.finalOutput)
+                    speech.localControl(raw) -> speech.route(raw, raw, originalDoc)
+                    // Explicit raw/offline dictation retains its existing local-only controls.
+                    // A failure of an enabled model never falls through to this branch.
+                    !useModel -> speech.route(raw, raw, originalDoc, canPreviewSource = { settings.useSurroundingContext && unchanged() })
+                    originalDoc == null -> speech.unavailable(raw, null)
+                    composer?.wasFrozenDuringSession == true || !unchanged() ->
+                        VoiceResult.Hold("未能核对输入位置，请重新选择", "")
+                    originalDoc.selected && !settings.useSurroundingContext ->
+                        VoiceResult.Hold("未授权使用选区，原文未改", "")
+                    else -> {
+                        host.stateFlow.update { it.copy(voicePhase = VoicePhase.Processing("正在理解整段口述…")) }
+                        speech.semanticTurn(raw, originalDoc, settings.useSurroundingContext, ::unchanged) { card ->
+                            awaitReview(card, ::unchanged).also { reviewDismissed = it < 0 }
+                        }.resolve { input ->
+                            check(unchanged())
+                            val result = host.aiEngine.semanticFinal(settings, input)
+                            if (stillBound(owner) && !privateField()) recordTokenUsageIfAllowed(
+                                result.tokenUsage, result.modelName, TokenFeatureKeys.fromVoiceIntent(resolvedIntent, false))
+                            result.text
+                        }.also(speech::rememberChoices)
+                    }
+                }
+                val semanticMs = (System.nanoTime() - semanticStart) / 1_000_000L
                 currentCoroutineContext().ensureActive()
                 if (!checkBinding(owner)) return
                 if (marker != null && (owner.readingHint != readingEditor() || !ReadingPreview.finish(marker, null))) {
@@ -1466,26 +1451,16 @@ class VoiceController(
                 val revisedSpeech = edit?.takeIf { it.spokenUndo != null }?.patch?.value
                 val finalOutput = (routed as? VoiceResult.Insert)?.text ?: generated ?: revisedSpeech ?: preface?.value ?: exec.rawTranscript
                 val displayLatencyMs = ImeLogic.resolveSuccessToastElapsedMs(
-                    pipelineLatencyMs = exec.latencyMs,
+                    pipelineLatencyMs = exec.latencyMs + semanticMs,
                     recordingDurationMs = durationMs
                 )
                 val commitStartNano = System.nanoTime()
-                val activeComp = activeComposer
-                activeComposer = null
                 val original = owner.document
                 val recoveryDraft = generated ?: revisedSpeech ?: (routed as? VoiceResult.Hold)?.draft ?: exec.rawTranscript
                 fun recover(reason: String, draft: String = recoveryDraft) {
                     activeVoiceSessionSid = ""
                     host.stateFlow.update { it.copy(voicePhase = VoicePhase.Error(reason, false, false, false,
                         recoveryText = draft), liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "") }
-                }
-                if (routed !is VoiceResult.Insert && activeComp != null) {
-                    // Never leave a streamed command in the document, or delete an unverified tail.
-                    val echo = activeComp.writtenRawText
-                    if (original == null || activeComp.wasFrozenDuringSession || (echo.isNotEmpty() &&
-                            editor?.replace(VoicePatch(original, original.start, "", echo).inverse()) != true)) {
-                        return recover("请核对实时听写内容，未确认写入时可复制")
-                    }
                 }
                 if (preface != null) {
                     // Only the dictated prefix belongs at the caret. Never combine distant
@@ -1516,7 +1491,13 @@ class VoiceController(
                     return
                 }
                 if (routed is VoiceResult.Hold) {
-                    recover(routed.reason, routed.draft)
+                    if (reviewDismissed && unchanged()) {
+                        activeVoiceSessionSid = ""
+                        host.stateFlow.update { it.copy(voicePhase = VoicePhase.Idle,
+                            liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "") }
+                        return
+                    }
+                    return recover(routed.reason, routed.draft)
                 } else if (routed is VoiceResult.Edit) {
                     val applied = selectionUnchanged(owner) && editor?.replace(routed.patch) == true
                     if (!checkBinding(owner)) return
@@ -1537,7 +1518,7 @@ class VoiceController(
                     val caret = routed.patch.before.offset + routed.patch.at + routed.patch.value.length
                     lastSelection = if (routed.patch.before.selectionOnly) null else caret..caret
                     val canUndo = !routed.undo && !routed.patch.before.selectionOnly
-                    if (canUndo) speech.recorded(routed.patch, routed.spokenUndo != null, routed.spokenUndo) else speech.forget()
+                    if (canUndo) speech.recorded(routed.patch, routed.generated || routed.spokenUndo != null, routed.spokenUndo) else speech.forget()
                     host.clearAutoLearnBaseline()
                     verifiedUndo = if (canUndo) UndoSnapshot("", 0, verifiedVoiceOnly = true) else null
                     verifiedUndo?.let(host::pushUndoSnapshot)
@@ -1547,18 +1528,30 @@ class VoiceController(
                         voiceSubPanel = VoiceSubPanel.NONE, activeIntentMode = VoiceIntentMode.DICTATE,
                         liveWriteStatus = LiveWriteUiStatus.INACTIVE) }
                     scheduleToastReset()
-                } else if (activeComp != null) {
-                    val failure = finalizeLiveWriteOutput(
-                        composer = activeComp,
-                        finalText = finalOutput,
-                        rawTranscript = exec.rawTranscript,
-                        latencyMs = displayLatencyMs,
-                        textBeforeHint = surroundingContext
-                    )
-                    if (failure != null) {
-                        reportDraftFailure(failure, wavFile)
+                } else if (unified && useModel && routed is VoiceResult.Insert) {
+                    // The exact routed text is the only write. A successful IPC is not an editor echo.
+                    val d = originalDoc
+                    if (d == null || d.start < 0 || d.selected || !unchanged())
+                        return recover("输入位置未核对，未自动写入", finalOutput)
+                    val applied = editor?.replace(VoicePatch(d, d.start, "", finalOutput)) == true
+                    if (!checkBinding(owner)) return
+                    if (privateField() || owner.token != host.stateFlow.value.inputSessionToken) {
+                        cancelRecordingOrProcessing()
                         return
                     }
+                    if (!applied) return recover("未能核对写入，请检查原文，勿重复提交", finalOutput)
+                    val caret = d.offset + d.start + finalOutput.length
+                    lastSelection = caret..caret
+                    verifiedUndo = UndoSnapshot("", 0, verifiedVoiceOnly = true)
+                    host.pushUndoSnapshot(verifiedUndo)
+                    onExternalCommitToEngine(finalOutput)
+                    host.onDictationCommittedForAutoLearn(d.text.replaceRange(d.start, d.end, finalOutput))
+                    host.performHaptic(strong = true)
+                    host.stateFlow.update { it.copy(voicePhase = VoicePhase.SuccessToast(
+                        formatSuccessToastPreview(finalOutput), displayLatencyMs), undoSnapshot = verifiedUndo,
+                        activeIntentMode = VoiceIntentMode.DICTATE, voiceSubPanel = VoiceSubPanel.NONE,
+                        liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "") }
+                    scheduleToastReset()
                 } else {
                     val updated = if (resolvedIntent == VoiceIntentMode.HELP_ME_WRITE && snapshot.currentEditorText.isNotBlank()) {
                         val replaced = replaceFullEditorTextSafely(finalOutput, snapshot.currentEditorText)
@@ -2017,56 +2010,6 @@ class VoiceController(
         }
     }
 
-    private fun finalizeLiveWriteOutput(
-        composer: StreamingComposer,
-        finalText: String,
-        rawTranscript: String,
-        latencyMs: Long,
-        textBeforeHint: String = ""
-    ): ComposerFinalizeOutcome? {
-        val microCfg = host.repository.settings.value.safeMicroTypography()
-        val formattedFinalText = if (microCfg.hasAnyActiveRule) {
-            com.typefree.core.ai.MicroTypographyFormatter.format(
-                text = finalText,
-                config = microCfg,
-                targetPackageOrBundleId = host.stateFlow.value.targetPackage,
-                surroundingBeforeChar = textBeforeHint.lastOrNull()
-            )
-        } else {
-            finalText
-        }
-        val outcome = composer.applyPolishedResult(formattedFinalText, rawTranscript)
-        if (outcome.failure != null) return outcome
-
-        val fullBufferAfterCommit = host.readFullEditorTextSafely().ifBlank { outcome.finalCommittedText }
-        host.onDictationCommittedForAutoLearn(fullBufferAfterCommit)
-
-        host.performHaptic(strong = true)
-        if (outcome.finalCommittedText.isNotEmpty()) {
-            onExternalCommitToEngine(outcome.finalCommittedText)
-        }
-        verifiedUndo = outcome.undoSnapshot?.copy(verifiedVoiceOnly = true)
-        host.pushUndoSnapshot(verifiedUndo)
-
-        host.stateFlow.update {
-            it.copy(
-                voicePhase = VoicePhase.SuccessToast(
-                    preview = formatSuccessToastPreview(outcome.finalCommittedText.ifBlank { finalText }),
-                    latencyMs = latencyMs
-                ),
-                voiceSubPanel = VoiceSubPanel.NONE,
-                activeIntentMode = VoiceIntentMode.DICTATE,
-                selectedHelpWritePreset = null,
-                undoSnapshot = host.peekTopUndoSnapshot(),
-                rawSelectedText = "",
-                ignoreSelectionForThisTurn = false,
-                liveWriteStatus = LiveWriteUiStatus.INACTIVE
-            )
-        }
-        scheduleToastReset()
-        return null
-    }
-
     fun commitPipelineOutput(
         finalText: String,
         overwrittenSelection: String,
@@ -2416,6 +2359,12 @@ class VoiceController(
         editorComposing = candidatesStart >= 0 && candidatesEnd > candidatesStart
         lastSelection = if (newSelStart >= 0 && newSelEnd >= 0)
             minOf(newSelStart, newSelEnd)..maxOf(newSelStart, newSelEnd) else null
+        openReview()?.let { card ->
+            val owner = voiceGeneration
+            val doc = owner.document
+            if (editorComposing || doc == null || lastSelection != ((doc.offset + doc.start)..(doc.offset + doc.end)))
+                card.dismiss()
+        }
         val composer = activeComposer ?: return
         if (!composer.isActive) return
         composer.onUpdateSelection(newSelStart, newSelEnd, candidatesStart, candidatesEnd)
@@ -2453,6 +2402,7 @@ class VoiceController(
     }
 
     fun stopRecordingOnTabSwitchOrWindowHidden() {
+        openReview()?.dismiss()
         speech.cancelChoice()
         host.stateFlow.update { state ->
             val error = state.voicePhase as? VoicePhase.Error

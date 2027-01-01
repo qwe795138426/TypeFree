@@ -58,10 +58,50 @@ internal class UnifiedSpeech {
     fun undoFor(doc: VoiceDocument?) = undo?.takeIf { it.before == doc }
     fun forget() { undo = null; undoSelection = null; speech = null; lastTurnStart = null; cancelChoice() }
 
+    /** Only explicit controls with local state and attributed dictation bypass semantics. */
+    fun localControl(raw: String): Boolean {
+        val line = CorrectionGrammar.clean(raw)
+        return VoiceSemantics.literal(raw) || line in undoWords || line == "取消选中" || line == "取消选择" ||
+            (awaitingAnswer && (answer.matches(line) || line in confirmations || line in refusals))
+    }
+
+    private fun meetingPreview(source: String?): VoiceResult.Hold = if (source.isNullOrBlank())
+        VoiceResult.Hold("无法核对素材，请重新选中正文；可复制空白模板", "会议通知\n时间：待确认\n内容：待补充")
+    else VoiceResult.Hold("未生成成稿，原文未改，可复制本地草稿", "会议通知\n$source\n请准时参会。")
+
+    // Preserve the existing offline copyable fallback. It is never an authority to write.
+    fun unavailable(raw: String, doc: VoiceDocument?): VoiceResult.Hold {
+        val line = CorrectionGrammar.clean(raw)
+        if (line.endsWith("会议通知") && (transform.matches(line) || standaloneTransform.matches(line))) {
+            val material = if (doc?.selected == true) doc.text.substring(doc.start, doc.end)
+                else lastTurn(doc, sentenceOnly = true)?.old
+            return meetingPreview(material?.takeIf { it.length <= CORRECTION_LIMIT })
+        }
+        return VoiceResult.Hold("未取得可核对的结果，未写入；以下是识别原文", raw)
+    }
+
+    fun rememberChoices(result: VoiceResult) {
+        if (result is VoiceResult.Hold && result.choices.isNotEmpty()) clarification = result
+    }
+
+    fun semanticTurn(raw: String, doc: VoiceDocument, allowContext: Boolean, current: () -> Boolean,
+                     confirm: suspend (VoiceReview) -> Int): SemanticTurn {
+        clarification = null
+        expiredAnswer = false
+        val recent = if (allowContext && doc.complete) lastTurn(doc, sentenceOnly = true) else null
+        val previous = if (allowContext && doc.complete) lastTurn(doc, sentenceOnly = false) else null
+        val sources = if (allowContext) SpeechMaterial(doc, previous, recent) else null
+        return SemanticTurn(raw, doc, sources, current, confirm) {
+            // Only an IME-local fallback, never a grant for the model.
+            unavailable(raw, doc.takeIf { allowContext && !it.selectionOnly })
+        }
+    }
+
     suspend fun route(
         raw: String, normal: String, doc: VoiceDocument?,
         classify: suspend (VoiceIntentQuery) -> String? = { null },
         rewrite: suspend (String, String) -> String? = { _, _ -> null },
+        canPreviewSource: () -> Boolean = { false },
         generate: suspend (String) -> String = { "" }
     ): VoiceResult {
         val line = CorrectionGrammar.clean(raw)
@@ -102,7 +142,8 @@ internal class UnifiedSpeech {
         }
         // A transformation such as “把刚才那段改成通知” names the material,
         // not a paragraph whose literal topic is “刚才”.
-        val target = transform.matchEntire(line)?.groupValues?.get(1)
+        val request = transform.find(line)
+        val target = request?.takeIf { it.value == line }?.groupValues?.get(1)
         val local = if (target != null) null else DocumentLocator.resolve(raw, doc) ?:
             BoundarySpeech.resolve(raw, doc) { if (speech?.after == doc) lastTurn(doc, sentenceOnly = true) else null }
         if (local != null) {
@@ -115,21 +156,29 @@ internal class UnifiedSpeech {
         }
         // Resolve a deictic writing request before literal “把 X 改成 Y” or the text-only
         // classifier. The classifier never sees a selection and cannot identify this source.
+        // A transformation embedded in prose is not permission to generate or replace.
+        if (request != null && target == null) return VoiceResult.Insert(raw)
         val writing = WritingIntent.request(raw)
         val selectionBrief = target != null || standaloneTransform.matches(line)
         val compose = selectionBrief || writing?.replace == true
+        val meeting = selectionBrief && line.endsWith("会议通知")
+        // Never auto-apply a local fallback or expose a source that lost its binding.
+        fun preview(source: String?) = meetingPreview(source?.takeIf { canPreviewSource() })
+        if (meeting && doc == null) return preview(null)
         if (doc?.selected == true && (selectionBrief || selectionRequest.containsMatchIn(line))) {
             val selected = doc.text.substring(doc.start, doc.end)
             if (selected.isBlank() || selected.length > CORRECTION_LIMIT) return VoiceResult.Hold("请重新选中较短的正文", "")
             val instruction = if (compose) "$raw\n只根据选中正文成稿，保留时间和事实，不编造信息，只输出成稿。" else raw
             val result = safely { withTimeoutOrNull(30_000) { rewrite(selected, instruction) } }?.trim().orEmpty()
-            if (!usable(result, raw, instruction, selected))
+            if (meeting && result.isBlank()) return preview(selected)
+            if (!usable(result, raw, instruction, selected) || (selectionBrief && echoesRequest(result, line)))
                 return VoiceResult.Hold("未生成改稿，请核对选区和 AI 设置后重试", "")
             if (result.length > CORRECTION_LIMIT) return VoiceResult.Hold("成稿较长，核对后可复制替换原文", result)
             if (compose && numbers(selected) != numbers(result)) return VoiceResult.Hold("草稿数字有变化，请核对", result)
             return VoiceResult.Edit(VoicePatch(doc, doc.start, selected, result), generated = true)
         }
-        if (target?.startsWith("选") == true) return VoiceResult.Hold("请重新选中正文后再说", "")
+        if (target?.startsWith("选") == true) return if (meeting) preview(null)
+            else VoiceResult.Hold("请重新选中正文后再说", "")
         if (!compose && writing == null) {
             DocumentSpeech.resolve(raw, doc)?.let {
                 if (it is VoiceResult.Hold && it.choices.isNotEmpty()) clarification = it
@@ -167,10 +216,12 @@ internal class UnifiedSpeech {
                 WritingIntent.LAST_TURN -> lastTurn(doc, sentenceOnly = false)
                 WritingIntent.SESSION -> prior?.inverse()
             }
-            if (usePrior && source == null) return VoiceResult.Hold("请选中正文，或连同素材一起说", "")
+            if (usePrior && source == null) return if (meeting) preview(null)
+                else VoiceResult.Hold("请选中正文，或连同素材一起说", "")
             val prompt = if (source != null) "此前口述：" + source.old + "\n要求：" + raw else raw
             val draft = safely { withTimeoutOrNull(30_000) { generate(prompt) } }?.trim().orEmpty()
-            if (!usable(draft, raw, prompt, source?.old.orEmpty()))
+            if (meeting && draft.isBlank()) return preview(source?.old)
+            if (!usable(draft, raw, prompt, source?.old.orEmpty()) || (selectionBrief && echoesRequest(draft, line)))
                 return VoiceResult.Hold("未生成草稿，请核对素材和 AI 设置后重试", if (usePrior) "" else raw)
             if (numbers(prompt) != numbers(draft)) return VoiceResult.Hold("草稿数字有变化，请核对", draft)
             if (source != null && draft.length > CORRECTION_LIMIT) return VoiceResult.Hold("成稿较长，核对后可复制替换原文", draft)
@@ -194,12 +245,9 @@ internal class UnifiedSpeech {
         // A moved caret is harmless only when the entire same document still matches.
         val expected = previous.after
         if (doc != expected && (!doc.complete || doc != expected.copy(start = doc.start, end = doc.end))) return null
-        val text = previous.value.drop(turn - previous.at)
-        val end = text.trimEnd { it in "。！？!?\n " }
-        val start = if (sentenceOnly) end.indexOfLast { it in "。！？!?\n" } + 1 else 0
-        val material = text.drop(start)
-        if (material.isBlank() || material.length > CORRECTION_LIMIT) return null
-        return VoicePatch(doc, turn + start, material, "")
+        val patch = VoicePatch(doc, turn, previous.value.drop(turn - previous.at), "")
+        if (sentenceOnly) return SpeechMaterial.lastSentence(patch)
+        return patch.takeIf { it.old.isNotBlank() && it.old.length <= CORRECTION_LIMIT }
     }
 
     private suspend fun safely(block: suspend () -> String?): String? = try { block() } catch (_: Exception) {
@@ -216,10 +264,14 @@ internal class UnifiedSpeech {
             "(?:通知|邮件|公告|文案|邀请函|稿子|发言稿|文章)"
         private const val CONVERT = "(?:转成|转为|转换成|整理成|改写成|改成|润色成|排版成)"
         private val standaloneTransform = Regex("(?:请|麻烦)?(?:帮我|替我|给我)$CONVERT$FORM")
-        private val transform = Regex("^(?:请|麻烦)?(?:帮我|替我|给我)?(?:把|将)?" +
+        private val transform = Regex("(?:请|麻烦)?(?:帮我|替我|给我)?(?:把|将)?" +
             "((?:刚才|刚刚|前面|上面|之前)(?:说的|的)?(?:这|那)?(?:一?句(?:话)?|一?段(?:话|文字|内容)?|口述|这些)?|" +
-            "上一句(?:话)?|这(?:句(?:话)?|段(?:话|文字|内容)?)|选中(?:的)?(?:文字|正文|内容|这段话)?|选区)" +
-            "[，, ]*(?:帮我)?(?:$CONVERT|写成|生成)$FORM$")
+            "[上前]一(?:句(?:话)?|段(?:话|文字|内容)?)|这(?:句(?:话)?|段(?:话|文字|内容)?)|选中(?:的)?(?:文字|正文|内容|这段话)?|选区)" +
+            "[，, ]*(?:帮我)?(?:$CONVERT|写成|生成)$FORM(?=$|[。！？!?]?[”’」』\"])")
+        private fun echoesRequest(draft: String, line: String): Boolean {
+            fun compact(s: String) = s.filterNot { it.isWhitespace() || it in "，,。.!！" }
+            return compact(draft).contains(compact(line))
+        }
         private fun numbers(value: String) = Regex("[0-9]+").findAll(value).map { it.value }.toList()
         private fun usable(text: String, vararg echoes: String) = text.isNotBlank() &&
             echoes.none { CorrectionGrammar.clean(text) == CorrectionGrammar.clean(it) } &&
@@ -232,7 +284,7 @@ internal class UnifiedSpeech {
         private val repeated = Regex("(.{1,12})[，,。！! ]*\\1")
         fun preserveRaw(raw: String) = CorrectionGrammar.clean(raw) in undoWords || VoiceSemantics.literal(raw) ||
             CorrectionGrammar.clean(raw) == "取消选择" ||
-            DocumentLocator.preserve(raw) || BoundarySpeech.preserve(raw) || transform.matches(CorrectionGrammar.clean(raw)) ||
+            DocumentLocator.preserve(raw) || BoundarySpeech.preserve(raw) || transform.containsMatchIn(CorrectionGrammar.clean(raw)) ||
             standaloneTransform.matches(CorrectionGrammar.clean(raw)) || selectionRequest.containsMatchIn(raw) || raw.contains("点改") ||
             hints.containsMatchIn(raw) || explicitEdit.containsMatchIn(raw) || repeated.containsMatchIn(raw) || WritingIntent.request(raw) != null
     }

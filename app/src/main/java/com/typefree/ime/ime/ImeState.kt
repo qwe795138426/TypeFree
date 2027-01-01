@@ -29,8 +29,11 @@ sealed interface VoicePhase {
     ) : VoicePhase
 
     data class Processing(
-        val stageText: String
-    ) : VoicePhase
+        val stageText: String,
+        val review: VoiceReview?
+    ) : VoicePhase {
+        constructor(stageText: String) : this(stageText, null)
+    }
 
     data class Error(
         val message: String,

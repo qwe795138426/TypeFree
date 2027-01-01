@@ -28,6 +28,9 @@ android {
         versionName = appVersionName
         buildConfigField("boolean", "USE_PRIVATE_DICT", usePrivateDict.toString())
         buildConfigField("boolean", "IS_XIAOHE_FLAVOR", "false")
+        // Explicit trial artifact only. Ordinary debug and release builds default off.
+        buildConfigField("boolean", "SEMANTIC_PILOT_TRIAL",
+            (project.findProperty("typefreeSemanticPilotTrial") == "true").toString())
         manifestPlaceholders["appLabel"] = if (appLabelSuffix.isNotEmpty()) "TypeFree $appLabelSuffix" else "@string/app_name"
         manifestPlaceholders["imeLabel"] = if (appLabelSuffix.isNotEmpty()) "TypeFree $appLabelSuffix (AI Voice Keyboard)" else "@string/ime_name"
         manifestPlaceholders["accessibilityLabel"] = if (appLabelSuffix.isNotEmpty()) "TypeFree $appLabelSuffix 悬浮语音胶囊" else "@string/accessibility_service_label"

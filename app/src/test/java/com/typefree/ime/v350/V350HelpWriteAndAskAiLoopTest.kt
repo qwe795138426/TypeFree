@@ -803,7 +803,9 @@ class V350HelpWriteAndAskAiLoopTest {
                 val composer = StreamingComposer(InputConnectionEditorBridge { host.currentInputConnection() })
                 composer.startSession(1)
                 composer.onTranscriptUpdate(LiveTranscript("原稿", "", 1))
-                composer.onRecordingFinished(needsPolishing = true)
+                // Explicitly seed an accepted draft. In-flight InputConnection frames are preview only.
+                assertEquals("前后", editor.currentText())
+                composer.onRecordingFinished(finalRawTranscript = "原稿", needsPolishing = true)
                 editor.actionsHistory.clear()
                 editor.rejectWrite = mode != "ok"
                 editor.dropSelectedOnFailure = mode == "broken"
