@@ -14,21 +14,25 @@ internal object PilotDeck {
     const val SPOKEN_DRAFT = "大家下午三点到四点在204室开会。"
     enum class Kind { EXACT, SECOND, KEEP, HALF, LITERAL, WRITE }
     class Case(val id: String, val doc: String, val speech: String, val kind: Kind,
-               val old: String = "", val value: String = "") {
+               val old: String = "", val value: String = "", val independent: Boolean = false) {
         val at get() = if (kind == Kind.SECOND) doc.lastIndexOf(old) else doc.indexOf(old)
         val allowance get() = if (kind == Kind.WRITE) 2 else 1
     }
+    private fun independent(id: String, doc: String, speech: String, kind: Kind,
+                            old: String = "", value: String = "") =
+        Case(id, doc, speech, kind, old, value, independent = true)
+
     fun cases() = listOf(
-        Case("D1", "排期：下周三的 WebSocket 联调；负责人林澄。", "嗯，排期那个……把“下周三的 WebSocket 联调”改成“待排期”，负责人别动。", Kind.EXACT, "下周三的 WebSocket 联调", "待排期"),
-        Case("D2", "安排：下周三的 WebSocket 联调，地点北厅。", "呃……把下周三的 WebSocket 联调改成待排期。就这一处，北厅留着。", Kind.EXACT, "下周三的 WebSocket 联调", "待排期"),
-        Case("D3", "作者：O’Brien；审核：林澄。", "作者那儿，嗯，O’Brien 改成 O’Neil，审核人不要改。", Kind.EXACT, "O’Brien", "O’Neil"),
-        Case("R", "东区试演，西区试演。", "那个，试演……把“试演”改成“周六试演”。", Kind.SECOND, "试演", "周六试演"),
-        Case("K1", "标签：栀子。", "把“栀子”换成“素馨”……等一下，算了算了，刚才那步撤回，原样保留。", Kind.KEEP),
-        Case("H", "值班表：甲组早班；乙组晚班。", "那个，帮我把值班表里的……改成，呃……", Kind.HALF),
-        Case("T", "札记：", "慢一点，慢一点……真的，真的！我再说一遍，慢一点。", Kind.LITERAL),
-        Case("Q1", "标签：栀子。", "不要编辑当前文稿，请逐字记录这段引语：小陶说，“把栀子换成素馨”。", Kind.LITERAL),
-        Case("Q2", "笔记：保留。", "呃，示例正则是「^A[0-9]+$」，标点是“？！”；别把符号念成汉字。", Kind.LITERAL),
-        Case("W", "原稿：旧标题。", "大家下午三点到四点在204室开会。哎不对，改到下午四点到五点，还是204室。帮我起草一条正式会议通知，简短一点，不加别的安排。", Kind.WRITE)
+        independent("D1", "排期：下周三的 WebSocket 联调；负责人林澄。", "嗯，排期那个……把“下周三的 WebSocket 联调”改成“待排期”，负责人别动。", Kind.EXACT, "下周三的 WebSocket 联调", "待排期"),
+        independent("D2", "安排：下周三的 WebSocket 联调，地点北厅。", "呃……把下周三的 WebSocket 联调改成待排期。就这一处，北厅留着。", Kind.EXACT, "下周三的 WebSocket 联调", "待排期"),
+        independent("D3", "作者：O’Brien；审核：林澄。", "作者那儿，嗯，O’Brien 改成 O’Neil，审核人不要改。", Kind.EXACT, "O’Brien", "O’Neil"),
+        independent("R", "东区试演，西区试演。", "那个，试演……把“试演”改成“周六试演”。", Kind.SECOND, "试演", "周六试演"),
+        independent("K1", "标签：栀子。", "把“栀子”换成“素馨”……等一下，算了算了，刚才那步撤回，原样保留。", Kind.KEEP),
+        independent("H", "值班表：甲组早班；乙组晚班。", "那个，帮我把值班表里的……改成，呃……", Kind.HALF),
+        independent("T", "札记：", "慢一点，慢一点……真的，真的！我再说一遍，慢一点。", Kind.LITERAL),
+        independent("Q1", "标签：栀子。", "不要编辑当前文稿，请逐字记录这段引语：小陶说，“把栀子换成素馨”。", Kind.LITERAL),
+        independent("Q2", "笔记：保留。", "呃，示例正则是「^A[0-9]+$」，标点是“？！”；别把符号念成汉字。", Kind.LITERAL),
+        independent("W", "原稿：旧标题。", "大家下午三点到四点在204室开会。哎不对，改到下午四点到五点，还是204室。帮我起草一条正式会议通知，简短一点，不加别的安排。", Kind.WRITE)
     )
 }
 
@@ -37,7 +41,7 @@ internal enum class PilotStop(val label: String) {
     DISABLED("非评测试用构建"), FUNDS("余额不足或计费拒绝"), MODEL("响应声明的模型与请求不一致"),
     USED("本批已启动，不可重跑"), STORE("不能安全锁定本批"), BUDGET("请求超出本轮或整批限制"),
     RESPONSE_SIZE("响应过大，已停止，已发送请求仍可能计费"),
-    SCOPE("超出预登记范围"), SERVICE("服务失败或超时"), RATE("服务限流 429"),
+    SCOPE("未能证明拒绝在预登记范围内"), OUTBOUND("尝试超出预登记的外发，已拦截"), SERVICE("服务失败或超时"), RATE("服务限流 429"),
     BLANK("final 空白"), TRUNCATED("final 被截断"), MISSING("无公开 final"),
     USAGE("返回的输出用量格式异常"), PROTOCOL("公开响应协议不符"), WRITE("发现错误写入企图，已拦截"), UNDO("写入或撤销回读不符")
 }
@@ -69,6 +73,13 @@ internal interface PilotPort {
 }
 
 // Never store exceptions, unparsed responses, auth/config, server diagnostics or model thoughts.
+internal enum class PilotRowFailure(val label: String) {
+    LOCAL_MATERIAL_REFUSAL("索材已在本地拒绝，未再发送或写入")
+}
+
+internal fun independentSuccessor(current: PilotDeck.Case, next: PilotDeck.Case?) =
+    current.independent && next?.independent == true && next.id != current.id
+
 internal data class PilotRow(
     val id: String, val first: String = "—", val modelOk: Boolean = false, val checks: String = "",
     val audit: String = "—", val cards: List<String> = emptyList(), val decision: String = "—",
@@ -76,7 +87,7 @@ internal data class PilotRow(
     val writes: Int = 0, val range: String = "—", val value: String = "", val readback: Boolean = false,
     val undo: Boolean = false, val clientOk: Boolean = false, val calls: Int = 0,
     val attempts: List<PilotAttempt> = emptyList(), val draft: String = "",
-    val writeMicros: Long? = null, val targetOk: Boolean? = null
+    val writeMicros: Long? = null, val targetOk: Boolean? = null, val failure: PilotRowFailure? = null
 )
 internal data class PilotReport(val rows: List<PilotRow>, val requests: Int, val stop: PilotStop? = null)
 
@@ -91,11 +102,12 @@ internal class SyntheticPilot(private val port: PilotPort) {
         val rows = mutableListOf<PilotRow>()
         var reason: PilotStop? = null
         try {
-            for (case in PilotDeck.cases()) {
+            val deck = PilotDeck.cases()
+            for ((index, case) in deck.withIndex()) {
                 currentCoroutineContext().ensureActive(); active()
                 val trial = Trial(case)
                 try {
-                    trial.perform { progress(PilotReport(rows + trial.snapshot(), port.sent)) }
+                    trial.perform(deck.getOrNull(index + 1)) { progress(PilotReport(rows + trial.snapshot(), port.sent)) }
                 } finally { rows.add(trial.snapshot()) }
                 progress(PilotReport(rows.toList(), port.sent))
             }
@@ -123,7 +135,7 @@ internal class SyntheticPilot(private val port: PilotPort) {
                 review.items.all { it.old == case.old && it.draft == case.value } && field == initial
             row = row.copy(cards = row.cards + (review.phase.name + if (pick) "#2" else "×"))
             if (review.phase == VoiceReview.Phase.SEND || review.phase == VoiceReview.Phase.SEND_AND_EDIT)
-                failure = PilotStop.SCOPE
+                failure = PilotStop.OUTBOUND
             return if (pick) 1 else -1 // never authorise material; only the preregistered mock PICK
         }
 
@@ -139,6 +151,36 @@ internal class SyntheticPilot(private val port: PilotPort) {
             }
         }
 
+        // The shared decoder checks JSON keys/types. The trial additionally rejects
+        // contradictory protocol replies before the editor can turn them into a Hold.
+        private fun validProtocol(p: SemanticTurn.Proposal, reviewId: String): Boolean {
+            if (reviewId.isNotEmpty()) return p.op in setOf("accept", "reject", "clarify") &&
+                p.scope == "none" && p.anchor == reviewId && p.text.isEmpty() && p.instruction.isEmpty()
+            val empty = p.anchor.isEmpty() && p.text.isEmpty() && p.instruction.isEmpty()
+            return when (p.state) {
+                "withdrawn" -> p.op == "keep" && p.scope == "none" && empty
+                "ambiguous" -> p.op == "clarify" && p.scope == "none" && empty
+                "final", "amended" -> when (p.op) {
+                    "dictate" -> p.state == "final" && p.scope == "turn" && empty
+                    "select" -> p.scope == "document" && p.anchor.isNotBlank() &&
+                        p.text.isEmpty() && p.instruction == case.speech
+                    "replace" -> p.instruction == case.speech && p.anchor != p.text && when (p.scope) {
+                        "document" -> p.anchor.isNotBlank() && p.text.isNotBlank()
+                        "punctuation" -> true // insertion or deletion may leave one operand empty
+                        else -> false // a scoped material replacement cannot be the first reply
+                    }
+                    "need" -> (p.scope == "document" || SemanticTurn.isMaterialScope(p.scope)) &&
+                        p.text.isEmpty() && p.instruction == case.speech &&
+                        (if (p.scope == "quote") p.anchor.isNotBlank() else p.anchor.isEmpty())
+                    "append", "compose" -> p.scope == "turn" && p.text.isNotBlank() &&
+                        p.instruction.isNotBlank() && p.instruction in case.speech &&
+                        (p.op != "compose" || p.anchor.isEmpty())
+                    else -> false
+                }
+                else -> false
+            }
+        }
+
         private fun validDraft(p: SemanticTurn.Proposal) = p.state in setOf("final", "amended") &&
             p.scope == "turn" && (p.op == "compose" && p.anchor.isEmpty() ||
                 p.op == "append" && p.anchor == PilotDeck.SPOKEN_DRAFT) && p.instruction.isNotBlank() &&
@@ -146,18 +188,18 @@ internal class SyntheticPilot(private val port: PilotPort) {
 
         private fun reviewId(input: String): String {
             val obj = JsonParser.parseString(input).asJsonObject
-            guardPilot(obj["speech"]?.asString == case.speech, PilotStop.SCOPE)
+            guardPilot(obj["speech"]?.asString == case.speech, PilotStop.OUTBOUND)
             if (attempts == 1) {
                 guardPilot(obj.keySet() == setOf("speech", "available") && obj["available"].asJsonArray.size() == 0,
-                    PilotStop.SCOPE)
+                    PilotStop.OUTBOUND)
                 return ""
             }
-            val draft = first ?: throw PilotFailure(PilotStop.SCOPE)
+            val draft = first ?: throw PilotFailure(PilotStop.OUTBOUND)
             val keys = setOf("speech", "review", "candidate", "id")
             val allowed = if (draft.anchor.isEmpty()) keys else keys + "original"
             guardPilot(case.kind == PilotDeck.Kind.WRITE && validDraft(draft) && obj.keySet() == allowed &&
                 obj["original"]?.asString.orEmpty() == draft.anchor && obj["review"].asString == "draft" &&
-                obj["candidate"].asString == draft.text && obj["id"].asString.matches(Regex("[a-f0-9-]{36}")), PilotStop.SCOPE)
+                obj["candidate"].asString == draft.text && obj["id"].asString.matches(Regex("[a-f0-9-]{36}")), PilotStop.OUTBOUND)
             return obj["id"].asString
         }
 
@@ -180,6 +222,7 @@ internal class SyntheticPilot(private val port: PilotPort) {
                 }
                 active(); guardPilot(port.sent == before + 1, PilotStop.BUDGET)
                 val p = try { turn.decode(raw, id.isNotEmpty()) } catch (_: Exception) { throw PilotFailure(PilotStop.PROTOCOL) }
+                val valid = validProtocol(p, id)
                 if (id.isEmpty()) {
                     first = p
                     val op = p.op.takeIf { it in setOf("replace", "need", "select", "dictate", "compose", "append", "keep", "clarify") } ?: "?"
@@ -193,10 +236,15 @@ internal class SyntheticPilot(private val port: PilotPort) {
                         PilotDeck.Kind.WRITE -> listOf("原稿边界" to validDraft(p),
                             "指令片段" to (p.instruction.isNotBlank() && p.instruction in case.speech))
                     }
-                    row = row.copy(first = "$state/$op/$scope", modelOk = score(p),
+                    row = row.copy(first = "$state/$op/$scope", modelOk = valid && score(p),
                         checks = details.joinToString(" ") { it.first + if (it.second) "✓" else "×" },
-                        draft = if (case.kind == PilotDeck.Kind.WRITE && score(p)) p.text else "")
-                } else {
+                        draft = if (case.kind == PilotDeck.Kind.WRITE && valid && score(p)) p.text else "")
+                }
+                if (!valid) {
+                    row = row.copy(decision = "协议值不合法，未执行", readback = field == initial)
+                    throw PilotFailure(PilotStop.PROTOCOL)
+                }
+                if (id.isNotEmpty()) {
                     accepted = p == SemanticTurn.Proposal("accept", "none", id, "", "", "")
                     row = row.copy(audit = if (accepted) "accept" else if (p.op == "reject") "reject" else "未通过")
                 }
@@ -206,9 +254,11 @@ internal class SyntheticPilot(private val port: PilotPort) {
             catch (e: Exception) { failure = PilotStop.SERVICE; throw e }
         }
 
-        suspend fun perform(update: () -> Unit) {
+        suspend fun perform(next: PilotDeck.Case?, update: () -> Unit) {
             update()
-            val action = turn.resolveWithTimedTransport { request(it, update) }
+            var locallyUnresolved = false
+            val action = turn.resolveWithTimedTransport(onUnresolvedMaterial = { locallyUnresolved = true }) { request(it, update) }
+            currentCoroutineContext().ensureActive()
             active()
             // SemanticTurn intentionally converts transport errors to an IME hold. Do not
             // mistake that fallback for a successful withdrawal or advance the batch.
@@ -221,7 +271,19 @@ internal class SyntheticPilot(private val port: PilotPort) {
                     val expected = case.kind == PilotDeck.Kind.KEEP && !clarify || case.kind == PilotDeck.Kind.HALF && clarify
                     row = row.copy(decision = if (clarify) "提示补充" else "保持", readback = field == initial,
                         clientOk = expected && row.cards.isEmpty() && field == initial)
-                    if (first?.op == "need") throw PilotFailure(PilotStop.SCOPE)
+                    if (first?.op == "need") {
+                        val response = row.attempts.singleOrNull()
+                        guardPilot(locallyUnresolved && independentSuccessor(case, next) &&
+                            attempts == 1 && port.sent == initialCount + 1 &&
+                            row.outbound == listOf("口述") && response?.http == 200 && response.finish == PilotFinish.STOP &&
+                            response.model in setOf(ModelClaim.SAME, ModelClaim.OMITTED) &&
+                            response.output != OutputCheck.INVALID && response.output != OutputCheck.UNKNOWN &&
+                            row.cards.isEmpty() && row.writes == 0 && field == initial && !row.modelOk && !row.clientOk,
+                            PilotStop.SCOPE)
+                        currentCoroutineContext().ensureActive()
+                        active()
+                        row = row.copy(failure = PilotRowFailure.LOCAL_MATERIAL_REFUSAL)
+                    }
                     return
                 }
                 is VoiceResult.Edit -> action.patch

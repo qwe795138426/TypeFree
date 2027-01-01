@@ -182,7 +182,7 @@ private class PilotNetwork(
         guardPilot(request.method == "POST" && request.url == endpoint, PilotStop.ROUTE)
         // Check the generated public JSON body, never inspect or copy HTTP headers.
         val buffer = Buffer()
-        request.body?.writeTo(buffer) ?: throw PilotFailure(PilotStop.SCOPE)
+        request.body?.writeTo(buffer) ?: throw PilotFailure(PilotStop.OUTBOUND)
         val payload = JsonParser.parseString(buffer.readUtf8()).asJsonObject
         val messages = payload.getAsJsonArray("messages")
         guardPilot(payload["model"].asString == model && !payload["stream"].asBoolean &&
@@ -191,13 +191,13 @@ private class PilotNetwork(
             messages[0].asJsonObject["role"].asString == "system" &&
             messages[0].asJsonObject["content"].asString == SemanticTurn.systemFor(expected) &&
             messages[1].asJsonObject["role"].asString == "user" &&
-            messages[1].asJsonObject["content"].asString == expected, PilotStop.SCOPE)
+            messages[1].asJsonObject["content"].asString == expected, PilotStop.OUTBOUND)
         // The shared engine may supply provider hints. Only this trial sends the
         // service defaults, never a token cap, sampling override or thinking option.
         payload.remove("temperature")
         payload.remove("thinking")
         payload.remove("reasoning_effort")
-        guardPilot(payload.keySet() == setOf("model", "messages", "stream"), PilotStop.SCOPE)
+        guardPilot(payload.keySet() == setOf("model", "messages", "stream"), PilotStop.OUTBOUND)
         val bytes = payload.toString().toByteArray(Charsets.UTF_8)
         guardPilot(bytes.size <= PilotDeck.BODY_LIMIT, PilotStop.BUDGET)
         val outbound = request.newBuilder().post(bytes.toRequestBody(request.body?.contentType())).build()

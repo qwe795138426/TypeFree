@@ -109,6 +109,7 @@ internal fun PilotScreen(settings: StateFlow<AppSettings>, close: () -> Unit) {
             }
             if (running || finished) {
                 Text("已进入 ${report.rows.size}/10 轮 · 实际尝试 ${report.requests}/11 次 · 模拟写入 ${report.rows.sumOf { it.writes }} 次")
+                Text("本地安全拒绝后继续：${report.rows.count { it.failure != null }} 轮；仍计失败。")
                 Text("首答与客户端分别判定。W 仅核对结构，请人工检查正式短通知、下午四至五点、204 室，不能带旧时间、元指令或新增安排。")
                 report.rows.forEach { PilotResult(it) }
             }
@@ -143,6 +144,7 @@ private fun PilotResult(row: PilotRow) {
         append("${row.id} · 首答 ${row.first} · ${if (row.first == "—") "无首答" else flag(row.modelOk)}")
         if (row.id == "W") append("（仅结构，待人工） · 复核 ${row.audit}")
         if (row.checks.isNotEmpty()) append("\n" + row.checks)
+        row.failure?.let { append("\n" + it.label + " · 本轮未通过") }
         append("\n客户端 ${row.decision} · ${flag(row.clientOk)} · 确认 ${row.cards.size} ${row.cards.joinToString()}")
         append("\n目标 ${row.range} ${row.targetOk?.let(::flag).orEmpty()} · 写入 ${row.writes} · 回读 ${flag(row.readback)}")
         if (row.writes > 0) append(" · 撤销 ${flag(row.undo)}")

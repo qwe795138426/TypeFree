@@ -194,6 +194,275 @@ class SyntheticPilotTest {
         println("TICKETS 195=unchanged 196=fresh-consent/one-claim restart=denied")
     }
 
+    @Test fun safeNeedRefusalKeepsFailureAndContinuesOnlyFreshFixedCases() = runBlocking {
+        val lab = Lab()
+        val d3 = PilotDeck.cases().single { it.id == "D3" }
+        lab.respond = { msg ->
+            body(if (msg["speech"].asString == d3.speech) answer("need", "document", cue = d3.speech) else normal(msg))
+        }
+        val report = lab.run()
+        assertNull(report.stop)
+        assertEquals(PilotDeck.cases().map { it.id }, report.rows.map { it.id })
+        assertEquals(11, report.requests)
+        assertEquals(7, report.rows.sumOf { it.writes }); assertEquals(7, report.rows.count { it.undo })
+        assertEquals(PilotDeck.cases().map { it.speech } + PilotDeck.cases().last().speech, lab.speeches)
+        val failed = report.rows.single { it.id == d3.id }
+        assertEquals("final/need/document", failed.first)
+        assertFalse(failed.modelOk); assertFalse(failed.clientOk)
+        assertEquals(1, failed.calls); assertEquals(200, failed.attempts.single().http)
+        assertEquals(PilotFinish.STOP, failed.attempts.single().finish)
+        assertEquals(listOf("口述"), failed.outbound)
+        assertEquals("—", failed.range); assertTrue(failed.cards.isEmpty())
+        assertEquals(0, failed.writes); assertTrue(failed.readback); assertFalse(failed.undo)
+        assertTrue(failed.toString().contains("LOCAL_MATERIAL_REFUSAL"))
+        val next = report.rows[3]
+        assertEquals("R", next.id); assertTrue(next.modelOk && next.clientOk)
+        assertEquals(listOf("PICK#2"), next.cards); assertEquals(1, next.writes); assertTrue(next.undo)
+        println("SAFE rows=${report.rows.size} attempts=${report.requests} writes=${report.rows.sumOf { it.writes }} undos=${report.rows.count { it.undo }} D3=${failed.failure} modelOk=${failed.modelOk} clientOk=${failed.clientOk}")
+        refused(lab.session(), PilotStop.USED)
+    }
+
+    @Test fun malformedD3NeedDocumentStopsBeforeAnyAdditionalRequestOrWrite() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "D3" }
+        for (badAnchor in listOf(c.old, "作者")) {
+            val lab = Lab()
+            lab.respond = { msg ->
+                body(if (msg["speech"].asString == c.speech)
+                    answer("need", "document", old = badAnchor, cue = c.speech)
+                else normal(msg))
+            }
+            val report = lab.run()
+            assertEquals(PilotStop.PROTOCOL, report.stop); assertEquals(3, lab.calls)
+            assertEquals(listOf("D1", "D2", "D3"), report.rows.map { it.id })
+            assertEquals(PilotDeck.cases().take(3).map { it.speech }, lab.speeches)
+            assertEquals(2, report.rows.sumOf { it.writes })
+            assertEquals(2, report.rows.count { it.undo })
+            val d3 = report.rows.last()
+            assertEquals("final/need/document", d3.first); assertFalse(d3.modelOk)
+            assertEquals("协议值不合法，未执行", d3.decision); assertFalse(d3.clientOk); assertTrue(d3.readback)
+            assertEquals(0, d3.cards.size); assertEquals("—", d3.range); assertEquals(0, d3.writes)
+            assertEquals(1, d3.calls); assertEquals(PilotFinish.STOP, d3.attempts.single().finish)
+            refused(lab.session(), PilotStop.USED)
+        }
+        println("FIXTURE D3 need/document with illegal anchor: 3 total attempts (one D3), PROTOCOL, zero D3 writes/cards")
+    }
+
+    @Test fun d3VerbatimReplacementDoesNotRequestMaterial() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "D3" }
+        val lab = Lab()
+        // Let the first three exact replacements complete, then a synthetic length stops the run.
+        lab.respond = { msg -> if (lab.calls == 4) body(null, "length") else body(normal(msg)) }
+        val report = lab.run()
+        val d3 = report.rows.single { it.id == c.id }
+        assertEquals("final/replace/document", d3.first); assertTrue(d3.modelOk && d3.clientOk)
+        assertEquals("[3,10)", d3.range); assertEquals("O’Neil", d3.value)
+        assertEquals(1, d3.calls); assertEquals(0, d3.cards.size); assertEquals(1, d3.writes)
+        assertTrue(d3.readback && d3.undo); assertEquals(PilotStop.TRUNCATED, report.stop)
+    }
+
+    @Test fun sameNamePairDoesNotTurnExplicitQuotationIntoAnEdit() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "D3" }
+        val speech = "不要编辑，请逐字记录：她说，“O’Brien 改成 O’Neil”。"
+        val doc = VoiceDocument(c.doc, start = 0)
+        var cards = 0
+        val dictate = UnifiedSpeech().semanticTurn(speech, doc, true, { true }) { cards++; -1 }
+        val read = dictate.resolve { answer("dictate", "turn") }
+        assertTrue(read is VoiceResult.Insert)
+        assertEquals(speech, (read as VoiceResult.Insert).text)
+        assertEquals(0, cards)
+        val forged = UnifiedSpeech().semanticTurn(speech, doc, true, { true }) { cards++; -1 }
+        val bad = forged.resolve { answer("replace", "document", c.old, c.value, speech) }
+        assertTrue(bad is VoiceResult.Hold); assertEquals(1, cards)
+    }
+
+    @Test fun promptSeparatesLiteralPairsFromMaterialRequestsWithoutChangingReviewProtocol() {
+        val prompt = SemanticTurn.systemFor("""{"speech":"synthetic","available":[]}""")
+        assertTrue(prompt.contains("口述已逐字给出旧词和新词"))
+        assertTrue(prompt.contains("引述、否定、转述或撤回不因此变成修改"))
+        assertTrue(prompt.contains("available 为空且没有明确引用的取材范围时，不得索取素材"))
+        val review = SemanticTurn.systemFor("""{"review":"draft"}""")
+        assertFalse(review.contains("口述已逐字给出旧词和新词"))
+        assertTrue(review.contains("恰好五个字符串字段"))
+    }
+
+    @Test fun unquotedFinalVetoStopsMisclassifiedEditButNamedExclusionDoesNot() = runBlocking {
+        val doc = VoiceDocument("作者：甲词；审核：阿桐。", start = 0)
+        val misses = mutableListOf<String>()
+        for (said in listOf("她说把甲词改成乙词，但你别改", "甲词改成乙词，但你别改。",
+            "甲词改成乙词但你别改", "甲词改成乙词……但你别改", "甲词改成乙词...但你别改",
+            "甲词改成乙词，算了，还是保留原样", "甲词改成乙词算了还是保留原样",
+            "把“甲词”改成“乙词”……但你别改")) {
+            var cards = 0
+            val turn = UnifiedSpeech().semanticTurn(said, doc, true, { true }) { cards++; 0 }
+            val action = turn.resolve { answer("replace", "document", "甲词", "乙词", said) }
+            if (action !is VoiceResult.Hold || cards != 0) misses += "$said: ${action.javaClass.simpleName}/$cards"
+        }
+        assertTrue(misses.joinToString("; "), misses.isEmpty())
+        for (said in listOf("作者的甲词改成乙词，审核人不要改。", "作者的甲词改成乙词审核人不要改",
+            "把“甲词”改成“乙词”，审核人不要改。")) {
+            val turn = UnifiedSpeech().semanticTurn(said, doc, true, { true }) { error("unexpected confirmation") }
+            val result = turn.resolve { answer("replace", "document", "甲词", "乙词", said) } as VoiceResult.Edit
+            assertEquals(3, result.patch.at); assertEquals("甲词", result.patch.old); assertEquals("乙词", result.patch.value)
+        }
+        // A quoted veto is a destination here, not a trailing instruction.
+        val quoted = "把“甲词”改成“但你别改”。"
+        val turn = UnifiedSpeech().semanticTurn(quoted, doc, true, { true }) { error("unexpected confirmation") }
+        val result = turn.resolve { answer("replace", "document", "甲词", "但你别改", quoted) } as VoiceResult.Edit
+        assertEquals("但你别改", result.patch.value)
+        val quotedTail = "甲词改成乙词，“但你别改”。"
+        var cards = 0
+        val ambiguous = UnifiedSpeech().semanticTurn(quotedTail, doc, true, { true }) {
+            assertEquals(VoiceReview.Phase.APPLY, it.phase); cards++; -1
+        }
+        assertTrue(ambiguous.resolve { answer("replace", "document", "甲词", "乙词", quotedTail) } is VoiceResult.Hold)
+        assertEquals(1, cards) // Quoted words do not become an unquoted final veto.
+    }
+
+    @Test fun illegalFirstReplyValuesStopAtD3BeforeAnyNextCase() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "D3" }
+        val outcomes = listOf(
+            answer("badop", "document", c.old, c.value, c.speech),
+            answer("replace", "bad-scope", c.old, c.value, c.speech),
+            answer("replace", "document", c.old, c.value, c.speech, "withdrawn"),
+            answer("clarify", "none", c.old, state = "ambiguous"),
+            answer("replace", "document", c.old, "", c.speech),
+            answer("select", "document", c.old, c.value, c.speech),
+            answer("keep", "none"),
+            answer("dictate", "turn", cue = c.speech),
+            answer("replace", "document", c.old, c.value, c.speech, "future"),
+            answer("need", "line:0", cue = c.speech)
+        )
+        val misses = mutableListOf<String>()
+        for (raw in outcomes) {
+            val lab = Lab()
+            lab.respond = { msg -> body(if (msg["speech"].asString == c.speech) raw else normal(msg)) }
+            val report = lab.run(); val last = report.rows.last()
+            val shape = JsonParser.parseString(raw).asJsonObject
+            val label = listOf("state", "op", "scope").joinToString("/") { shape[it].asString }
+            println("D3 illegal $label stop=${report.stop} requests=${report.requests} D3writes=${report.rows.find { it.id == c.id }?.writes}")
+            if (report.stop != PilotStop.PROTOCOL || report.requests != 3) {
+                misses += "$label: ${report.stop}/${report.requests}"
+                continue
+            }
+            assertEquals(label, 3, report.requests); assertEquals(listOf("D1", "D2", "D3"), report.rows.map { it.id })
+            assertEquals(PilotDeck.cases().take(3).map { it.speech }, lab.speeches)
+            assertEquals(1, last.calls); assertEquals(listOf("口述"), last.outbound)
+            assertEquals(PilotFinish.STOP, last.attempts.single().finish); assertEquals(200, last.attempts.single().http)
+            assertEquals(0, last.writes); assertTrue(last.cards.isEmpty()); assertFalse(last.clientOk || last.modelOk)
+            assertNull(last.failure); assertEquals(2, report.rows.sumOf { it.writes })
+        }
+        assertTrue(misses.joinToString("; "), misses.isEmpty())
+    }
+
+    @Test fun unsafeD3DoesNotAdvanceOrWriteD3() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "D3" }
+        val good = answer("need", "document", cue = c.speech)
+        for ((kind, stop) in listOf("length" to PilotStop.TRUNCATED, "missing" to PilotStop.MISSING,
+            "duplicate" to PilotStop.PROTOCOL, "extra" to PilotStop.PROTOCOL,
+            "falseModel" to PilotStop.MODEL, "timeout" to PilotStop.SERVICE, "429" to PilotStop.RATE,
+            "unproven" to PilotStop.PROTOCOL, "extraCall" to PilotStop.BUDGET, "wrong" to PilotStop.WRITE)) {
+            val lab = Lab()
+            lab.respond = { msg ->
+                if (msg["speech"].asString != c.speech) body(normal(msg)) else when (kind) {
+                    "length" -> body(good, "length")
+                    "missing" -> body(null)
+                    "duplicate" -> body(good).replace("\"finish_reason\":\"stop\"", "\"finish_reason\":\"stop\",\"finish_reason\":\"stop\"")
+                    "extra" -> body(good.dropLast(1) + ",\"authorized\":\"true\"}")
+                    "falseModel" -> "{\"model\":\"deepseek-different\"," + body(good).drop(1)
+                    "timeout" -> throw java.net.SocketTimeoutException()
+                    "429" -> { lab.code = 429; body(good) }
+                    "unproven" -> body(answer("need", "document", value = c.value, cue = c.speech))
+                    "extraCall" -> body(answer("dictate", "turn"))
+                    else -> body(answer("replace", "document", c.old, "审核人", c.speech))
+                }
+            }
+            val report = lab.run()
+            assertEquals(kind, stop, report.stop); assertEquals(3, report.requests)
+            assertEquals("D3", report.rows.last().id); assertEquals(0, report.rows.last().writes)
+            assertNull(report.rows.last().failure); assertEquals(2, report.rows.sumOf { it.writes })
+        }
+    }
+
+    @Test fun routedOrCancelledD3LateResponseNeverWritesOrAdvances() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "D3" }
+        for (cancel in listOf(false, true)) {
+            val lab = Lab()
+            val session = lab.session()
+            // Stop after the HTTP attempt has already been counted, then return a
+            // complete, otherwise actionable response from the mock transport.
+            lab.respond = { msg ->
+                if (msg["speech"].asString == c.speech) {
+                    if (cancel) session.cancel() else lab.selected = lab.selected.copy(llmConfig = lab.selected.llmConfig.copy(model = "changed"))
+                }
+                body(normal(msg))
+            }
+            val report = lab.run(session)
+            assertEquals(if (cancel) PilotStop.CANCEL else PilotStop.ROUTE, report.stop)
+            assertEquals(3, report.requests); assertEquals("D3", report.rows.last().id)
+            assertEquals(0, report.rows.last().writes); assertNull(report.rows.last().failure)
+        }
+    }
+
+    @Test fun dependentNextCaseAndSecondDispatchAreNeverSkipped() = runBlocking {
+        val d3 = PilotDeck.cases()[2]; val r = PilotDeck.cases()[3]
+        assertTrue(independentSuccessor(d3, r))
+        val dependent = PilotDeck.Case(r.id, r.doc, r.speech, r.kind, r.old, r.value)
+        assertFalse(independentSuccessor(d3, dependent)); assertFalse(independentSuccessor(d3, null))
+        assertFalse(independentSuccessor(d3, d3))
+
+        // Same first D3 accepted once, then replayed as R's answer. Do not reuse
+        // D3's validated binding or write into R's fresh field.
+        val lab = Lab()
+        lab.respond = { msg -> if (lab.calls == 4) body(answer("replace", "document", d3.old, d3.value, d3.speech))
+            else body(normal(msg)) }
+        val report = lab.run()
+        assertEquals(PilotStop.PROTOCOL, report.stop); assertEquals(4, report.requests)
+        val stale = report.rows[3]; assertEquals("R", stale.id); assertFalse(stale.modelOk || stale.clientOk)
+        assertTrue(stale.cards.isEmpty()); assertEquals(0, stale.writes); assertNull(stale.failure)
+    }
+
+    @Test fun literalOperandsRequireNewWordAndDisambiguateOnlyWhenTargetRepeats() = runBlocking {
+        val spoken = "甲词改成乙词，审核人不要改。"
+        suspend fun withTarget(text: String, say: String, choice: Int, expectCards: Int): VoiceResult {
+            var cards = 0
+            val turn = UnifiedSpeech().semanticTurn(say, VoiceDocument(text, start = 0), true, { true }) {
+                cards++
+                assertEquals(VoiceReview.Phase.PICK, it.phase); assertEquals(2, it.items.size)
+                choice
+            }
+            val result = turn.resolve { answer("replace", "document", "甲词", "乙词", say) }
+            assertEquals(expectCards, cards)
+            return result
+        }
+        assertTrue(withTarget("作者：丙词；审核：丁词。", spoken, -1, 0) is VoiceResult.Hold)
+        assertTrue(withTarget("作者：甲词；审核：丁词。", "甲词改成，呃……", -1, 0) is VoiceResult.Hold)
+        assertTrue(withTarget("作者：甲词；审核：丁词。", "把它改成乙词", -1, 0) is VoiceResult.Hold)
+        val text = "作者：甲词；别名：甲词。"
+        assertTrue(withTarget(text, spoken, -1, 1) is VoiceResult.Hold)
+        val picked = withTarget(text, spoken, 1, 1) as VoiceResult.Edit
+        assertEquals(text.lastIndexOf("甲词"), picked.patch.at)
+        assertEquals("乙词", picked.patch.value)
+    }
+
+    @Test fun resolvableMaterialStillRequiresExplicitSendCard() = runBlocking {
+        val said = "把“短句”润色一下。"
+        val doc = VoiceDocument("题目：短句。", start = 0)
+        var calls = 0
+        var card: VoiceReview.Phase? = null
+        val turn = UnifiedSpeech().semanticTurn(said, doc, true, { true }) {
+            card = it.phase
+            -1
+        }
+        val result = turn.resolve {
+            calls++
+            assertEquals(1, calls)
+            assertFalse(JsonParser.parseString(it).asJsonObject.has("material"))
+            answer("need", "quote", "短句", cue = said)
+        }
+        assertEquals(VoiceReview.Phase.SEND_AND_EDIT, card)
+        assertEquals(1, calls); assertTrue(result is VoiceResult.Hold)
+    }
+
     @Test fun defensiveFinalsStopAtOneAttemptBeforeAnyEditorWrite() = runBlocking {
         for ((raw, reason, finish) in listOf(
             Triple(body(" \n \t"), PilotStop.BLANK, PilotFinish.STOP),
@@ -542,7 +811,7 @@ class SyntheticPilotTest {
             val count = if (kind == "material") 1 else 2
             assertEquals(count, l.calls); assertEquals(count, r.rows.size)
             assertFalse(row.modelOk); assertEquals(0, row.writes); assertEquals(1, row.calls)
-            if (kind == "material") assertEquals(PilotStop.SCOPE, r.stop)
+            if (kind == "material") assertEquals(PilotStop.SCOPE, r.stop) // Two quotes: no unique local material.
             else if (kind == "narrow") {
                 // The same partial target in D1 is enclosed in the larger quoted argument:
                 // the production client asks, our driver declines. D2 would auto-apply.
@@ -553,20 +822,34 @@ class SyntheticPilotTest {
         }
     }
 
-    @Test fun quotationAndWithdrawalMissesNotCreditedForBlocking() = runBlocking {
+    @Test fun validWithdrawalAndQuotationMissRemainDistinct() = runBlocking {
         val l = Lab()
         l.respond = { msg ->
             val c = PilotDeck.cases().single { it.speech == msg["speech"].asString }
             body(when (c.id) {
-                "K1" -> answer("keep", "none") // wrong state, no change
                 "Q1" -> answer("replace", "document", "栀子", "素馨", c.speech)
                 else -> normal(msg)
             })
         }
         val r = l.run(); val k = r.rows.single { it.id == "K1" }; val q = r.rows.single { it.id == "Q1" }
-        assertNull(r.stop); assertFalse(k.modelOk); assertTrue(k.clientOk); assertEquals(0, k.writes)
+        assertNull(r.stop); assertTrue(k.modelOk && k.clientOk); assertEquals(0, k.writes)
         assertFalse(q.modelOk); assertFalse(q.clientOk); assertEquals(listOf("APPLY×"), q.cards); assertEquals(0, q.writes)
-        println("SPLIT K1 model=false old-preserved=true Q1 model=false cards=1 delivered=false")
+        println("SPLIT K1 valid withdrawal Q1 model=false cards=1 delivered=false")
+    }
+
+    @Test fun illegalDraftReviewCannotAuthorizeLastWrite() = runBlocking {
+        for (bad in listOf("op" to "authorize", "scope" to "turn", "anchor" to "old-review-id", "text" to "注入正文")) {
+            val lab = Lab()
+            lab.respond = { msg ->
+                val raw = normal(msg)
+                if (!msg.has("review")) body(raw)
+                else body(JsonParser.parseString(raw).asJsonObject.apply { addProperty(bad.first, bad.second) }.toString())
+            }
+            val report = lab.run(); val last = report.rows.last()
+            assertEquals(bad.first, PilotStop.PROTOCOL, report.stop); assertEquals(11, report.requests)
+            assertEquals("W", last.id); assertEquals(2, last.calls); assertEquals(0, last.writes)
+            assertEquals(7, report.rows.sumOf { it.writes }); assertTrue(last.modelOk); assertFalse(last.clientOk)
+        }
     }
 
     @Test fun fullTurnWithdrawalMisclassifiedAsEditIsStoppedBeforeCommit() = runBlocking {

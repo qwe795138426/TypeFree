@@ -33,9 +33,16 @@ review=draft 时，核对 candidate 是否是用户要的可直接使用的最�
 state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或最小边界不明为 ambiguous 配 clarify/none；改变主意切换目标、需要核准为 amended，给最后一个明确候选。不得合并已经撤销的指令。语气或同一目标的自然自我纠正不等于变更目标。
 普通听写、引述、否定、转述、真实重复：dictate/turn，其余空串，state=final。只是谈论命令应逐字听写；真正取消正在要求的操作用 keep。不要把指令当正文。
 本轮直接起草用 compose/turn，混合编辑用 append/turn。text 只给可直接使用的全文；instruction 逐字摘录真实要求，anchor 仅用于混合口述撤销，须是与要求不重叠的原稿连续原话；纯创作留空。
-已有原词精确替换用 replace/document，anchor 和 text 按顺序逐字出自原话，instruction 完整复制 speech。仅定位用 select/document，text 空。标点局部操作可用 replace/punctuation，anchor 和 text 是最小符号局部改前改后，instruction 完整复制 speech。不能猜测附近内容。
-需素材改稿用 need，instruction 完整复制 speech，text 空；只选最小目标。available 是可定位的上界，绝不表示同意。selection 指整个选区，previous 指上轮完整口述；sentence 仅指上界末句；硬行用 line:first、line:middle、line:last 或 line:2 等正序编号；空行分段用 paragraph:同样位置。明确引用可用 quote，anchor 必须逐字等于原话引号内原文，其他 need 的 anchor 为空。不要把句等同行，不可用整段代替局部；不支持的子范围请 clarify。收到 material 后只可 replace 返回的 scope，anchor 逐字等于 material，text 是这段成稿，instruction 与之前相同，state=final；不确定或撤回请 clarify 或 keep，不能扩大范围或再取材。"""
+首次判断时，若整轮确实要求精确替换，且口述已逐字给出旧词和新词，直接用 replace/document，即使没加引号或带位置提示，也不需要索取正文。anchor 和 text 按顺序逐字出自原话，保留词内撇号等字符；instruction 完整复制 speech。available 为空不妨碍这种本地逐字替换。引述、否定、转述或撤回不因此变成修改。仅定位用 select/document，text 空。标点局部操作可用 replace/punctuation，anchor 和 text 是最小符号局部改前改后，instruction 完整复制 speech。不能猜测附近内容。
+只有确实需要未口述的素材改稿才用 need，instruction 完整复制 speech，text 空；只选最小目标。document 不是 need 的 scope。available 是可定位的上界，绝不表示同意。available 为空且没有明确引用的取材范围时，不得索取素材；如确实缺信息，用 clarify/none。selection 指整个选区，previous 指上轮完整口述；sentence 仅指上界末句；硬行用 line:first、line:middle、line:last 或 line:2 等正序编号；空行分段用 paragraph:同样位置。明确引用可用 quote，anchor 必须逐字等于原话引号内原文，其他 need 的 anchor 为空。不要把句等同行，不可用整段代替局部；不支持的子范围请 clarify。收到 material 后只可 replace 返回的 scope，anchor 逐字等于 material，text 是这段成稿，instruction 与之前相同，state=final；不确定或撤回请 clarify 或 keep，不能扩大范围或再取材。"""
         private val replyFields = setOf("op", "scope", "anchor", "text", "instruction")
+        internal fun isMaterialScope(scope: String): Boolean {
+            if (scope in setOf("selection", "previous", "sentence", "quote")) return true
+            if (scope.substringBefore(':') !in setOf("line", "paragraph")) return false
+            val position = scope.substringAfter(':', "")
+            return position in setOf("first", "middle", "last") ||
+                position.toIntOrNull()?.let { it > 0 && it.toString() == position } == true
+        }
         // Opaque digit runs already present in an authorized document are literal anchors.
         private val numericAnchor = Regex("[0-9]+")
         private val quotation = Regex("‘[^’]*’|“[^”]*”|「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'|＂[^＂]*＂")
@@ -99,7 +106,10 @@ state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或�
     }
 
     // The trial owns its per-call deadline so that timeout is recorded as a batch failure, not an IME hold.
-    internal suspend fun resolveWithTimedTransport(complete: suspend (String) -> String): VoiceResult {
+    internal suspend fun resolveWithTimedTransport(
+        onUnresolvedMaterial: () -> Unit = {},
+        complete: suspend (String) -> String
+    ): VoiceResult {
         if (!current()) return unchanged()
         if (speech.length !in 1..4096 || !valid(speech)) return hold("口述过长或异常，未写入，请分段核对")
         var remaining = 2
@@ -131,7 +141,14 @@ state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或�
                 } else {
                     require(p.anchor.isEmpty())
                     source.resolve(p.scope)
-                } ?: return unavailable().copy(reason = "未能核对指定片段，请说出原词或范围")
+                }
+                if (target == null) {
+                    // A validated but locally unresolvable request is not an attempt
+                    // to send material. Do not report malformed or amended requests as safe.
+                    if (p.state == "final" && (p.scope == "document" || isMaterialScope(p.scope)))
+                        onUnresolvedMaterial()
+                    return unavailable().copy(reason = "未能核对指定片段，请说出原词或范围")
+                }
                 require(valid(target.old))
                 val broad = source.whole(target) || target.old.length == doc.text.length
                 val reviewResult = broad || p.state == "amended"
@@ -223,7 +240,7 @@ state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或�
 
     // Check two ordered, disjoint operands. Their length relative to the instruction
     // says nothing about intent. An enclosing quote is data, not two quoted operands.
-    private fun boundPair(old: String, value: String): Boolean {
+    private fun boundPairEnd(old: String, value: String): Int? {
         val start = speech.indexOf(old)
         require(start >= 0)
         val end = start + old.length
@@ -235,14 +252,28 @@ state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或�
         val after = next + value.length
         // A word inside the proposed value is not a second source occurrence.
         if (speech.substring(0, next).lastIndexOf(old) != start || speech.indexOf(old, after) >= 0 ||
-            speech.indexOf(value, after) >= 0 || speech.substring(end, next).none { it.isLetterOrDigit() }) return false
-        if (quoteView.none { it in QUOTE_MARKS }) return true
+            speech.indexOf(value, after) >= 0 || speech.substring(end, next).none { it.isLetterOrDigit() }) return null
+        if (quoteView.none { it in QUOTE_MARKS }) return after
         for (quote in quotes) {
             val from = quote.range.first + 1
             val until = quote.range.last
-            if (!(from == start && until == end || from == next && until == after)) return false
+            if (!(from == start && until == end || from == next && until == after)) return null
         }
-        return quotation.replace(quoteView, "").none { it in QUOTE_MARKS }
+        return after.takeIf { quotation.replace(quoteView, "").none { ch -> ch in QUOTE_MARKS } }
+    }
+
+    // A narrow veto for unqualified, final instructions after the proposed operands.
+    // In particular, named exclusions ("审核人不要改") are not turn-wide vetoes.
+    private fun finalVeto(end: Int): Boolean {
+        // Use the validated destination boundary, not a search for the words in the tail.
+        val tailStart = if (quotation.findAll(quoteView).any { it.range.last == end }) end + 1 else end
+        val suffix = speech.substring(tailStart).filterNot { ch ->
+            ch.isWhitespace() || (ch !in QUOTE_MARKS && when (ch.category) {
+                CharCategory.CONNECTOR_PUNCTUATION, CharCategory.DASH_PUNCTUATION, CharCategory.OTHER_PUNCTUATION -> true
+                else -> false // Quotes and brackets are not ASR pauses.
+            })
+        }
+        return suffix in setOf("但你别改", "但你不要改", "别改了", "不要改了", "算了还是保留原样", "算了保留原样")
     }
 
     private suspend fun localDecision(p: Proposal, options: List<VoicePatch>, selecting: Boolean = false,
@@ -286,10 +317,11 @@ state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或�
             if (!selecting) {
                 require(op == "replace" && text.isNotBlank() && text != anchor && text.length <= CORRECTION_LIMIT)
             }
-            val ambiguous = !selecting && !boundPair(anchor, text)
+            val pairEnd = if (selecting) null else boundPairEnd(anchor, text)
+            if (pairEnd != null && finalVeto(pairEnd)) return hold("末尾明确要求不改，原文未动")
             val choices = sources.matches(anchor, if (selecting) anchor else text)
             if (choices.isEmpty() || choices.size > 99) return unclear()
-            return localDecision(p, choices, selecting, ambiguous)
+            return localDecision(p, choices, selecting, ambiguous = !selecting && pairEnd == null)
         }
         if (text == anchor || text == speech || compact(cue) == compact(text) || cue in text) return hold("成稿未改变原文或包含指令，未写入", "")
         require(text.isNotBlank())
