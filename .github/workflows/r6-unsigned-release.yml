@@ -1,0 +1,151 @@
+name: Personal Standard Release (unsigned verification)
+
+on:
+  push:
+    branches: [ci/r6-411-release-197-c58bc30]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'qwe795138426/TypeFree' && github.repository_id == '1504386601' &&
+      github.repository_owner == 'qwe795138426' && !github.event.repository.private &&
+      github.ref == 'refs/heads/ci/r6-411-release-197-c58bc30' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SOURCE: 6d9821e7daea0f8464c7b6c3ec70ece5f788b6b7
+      PRODUCT: 8829d2295cf767702ba31b2e36d28d7069e66cfc
+      TREE: c58bc307d2fe1fa25fb19e996ba12eb4bf3db332
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check exact source and public build inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          test "$(git rev-parse HEAD^^{tree})" = '92b71d78f39b531bc0769a17255380ae7eadae46'
+          test "$(git diff --name-only HEAD^ HEAD)" = gradle.properties
+          grep -Fx 'TYPEFREE_VERSION_CODE=197' gradle.properties
+          test -z "$(git status --porcelain)"
+          test ! -e local_private && test ! -e keystore.properties
+          test -z "$(git ls-files '*.jks' '*.keystore' 'app/src/xiaohe/assets/**' '*/flypy_dict.tsv' '*/flypy_dz.tsv')"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android and public native dependencies
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          bash rime/src/main/cpp/fetch_librime_deps.sh
+          bash scripts/fetch_offline_deps.sh
+      - name: Run core and Standard JVM tests and build unsigned Standard Release with R8
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/unsigned.gradle" <<'GRADLE'
+          gradle.beforeProject { p ->
+              if (p.path == ':app') {
+                  p.pluginManager.withPlugin('com.android.application') {
+                      p.extensions.getByName('androidComponents').finalizeDsl({ dsl ->
+                          def release = dsl.buildTypes.getByName('release')
+                          assert release.minifyEnabled && release.shrinkResources
+                          release.signingConfig = null
+                      } as org.gradle.api.Action)
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --max-workers=2 --stacktrace -I "$RUNNER_TEMP/unsigned.gradle" \
+            -PusePrivateDict=false -PtypefreeSemanticPilotTrial=true \
+            :core:test :app:testStandardDebugUnitTest :app:assembleStandardRelease
+          test -s app/build/outputs/mapping/standardRelease/mapping.txt
+          compgen -G 'core/build/test-results/test/TEST-*.xml' > /dev/null
+          compgen -G 'app/build/test-results/testStandardDebugUnitTest/TEST-*.xml' > /dev/null
+          for build in debug release; do
+            cfg="app/build/generated/source/buildConfig/standard/$build/com/typefree/ime/BuildConfig.java"
+            grep -EH '^[[:space:]]*public static final boolean SEMANTIC_PILOT_TRIAL = true;' "$cfg"
+            grep -EH '^[[:space:]]*public static final boolean USE_PRIVATE_DICT = false;' "$cfg"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for name, count in {'SyntheticPilotTest':38,'PilotBuildGateTest':1,'SemanticVoiceTest':41,
+                              'VoiceNoticeTest':52,'VoiceRecoveryTest':12,'CloudPinyinTest':4,
+                              'ScelDictionaryTest':2,'T9NumberHintsTest':5}.items():
+              if name == 'ScelDictionaryTest':
+                  root, prefix = 'core/build/test-results/test', 'com.typefree.core.ime.importer.'
+              else:
+                  root, prefix = 'app/build/test-results/testStandardDebugUnitTest', 'com.typefree.ime.ime.'
+              cls = prefix + name
+              suite = ET.parse(Path(root) / ('TEST-' + cls + '.xml')).getroot()
+              tests = suite.findall('testcase')
+              if (len(tests) != count or len({t.attrib['name'] for t in tests}) != count or
+                  any(t.attrib['classname'] != cls or len(t) for t in tests) or
+                  any(int(suite.attrib[k]) for k in ('skipped','errors','failures'))):
+                  raise SystemExit('Missing, skipped or failed test: ' + cls)
+              print('PASS', cls, count)
+          PY
+      - name: Verify unsigned APK contents and bind product identity
+        run: |
+          set -euo pipefail
+          outputs=(app/build/outputs/apk/standard/release/*.apk)
+          test "${#outputs[@]}" = 1 && test -s "${outputs[0]}"
+          [[ ${outputs[0]} == *-unsigned.apk ]]
+          mkdir evidence
+          apk=evidence/TypeFree-standard-release-unsigned.apk
+          cp "${outputs[0]}" "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          test -x "$tools/apksigner"
+          if "$tools/apksigner" verify "$apk"; then echo 'Unexpected signed APK'; exit 1; fi
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.typefree.ime' versionCode='197' versionName='4.1.1'" "$RUNNER_TEMP/badging"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/badging"; then exit 1; fi
+          python3 - "$apk" <<'PY'
+          import sys, zipfile, re
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = z.namelist()
+              if {p.split('/')[1] for p in names if p.startswith('lib/') and p.endswith('.so')} != {'arm64-v8a'}:
+                  raise SystemExit('Not exclusively ARM64')
+              if not any(b'DeepSeek synthetic test' in z.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)):
+                  raise SystemExit('No trial entry marker after R8')
+          PY
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"
+          for lib in rime rime_jni typefree_slm_jni; do
+            grep -Fx "lib/arm64-v8a/lib${lib}.so" "$RUNNER_TEMP/entries"
+          done
+          grep -Fx 'assets/rime/typefree-zh-hans-lt.gram' "$RUNNER_TEMP/entries"
+          if grep -Ei '(^|/)(flypy_.*|flypy\..*|flypydz\..*)$|^META-INF/.*\.(RSA|EC|DSA|SF)$' "$RUNNER_TEMP/entries"; then exit 1; fi
+          if LC_ALL=C grep -aFq 'APK Sig Block 42' "$apk"; then exit 1; fi
+          git diff --exit-code --quiet HEAD --
+          cd evidence
+          sha256sum *.apk > SHA256SUMS
+          printf 'product=%s\ntree=%s\nworkflow=%s\nrun=%s/%s\nvariant=standardRelease\nprivateDict=false\nsigned=false\n' \
+            "$PRODUCT" "$TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > receipt.txt
+          printf 'source=%s\ntrial=true\nstandardDebugFlag=true\nstandardReleaseFlag=true\npilotTests=38\nbuildGateTests=1\ntrialDexMarker=true\n' "$SOURCE" >> receipt.txt
+          stat -c 'bytes=%s' *.apk >> receipt.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standard-trial-release-unsigned-197-8829d22
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standard-trial-test-reports-197-8829d22
+          path: |
+            core/build/test-results/test/TEST-*.xml
+            app/build/test-results/testStandardDebugUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 1
