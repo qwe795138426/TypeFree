@@ -39,7 +39,7 @@ internal object PilotDeck {
 internal enum class PilotStop(val label: String) {
     CANCEL("已取消"), ROUTE("来源、模型或设置不符合"), COST("未授权本连接使用已有余额"),
     DISABLED("非评测试用构建"), FUNDS("余额不足或计费拒绝"), MODEL("响应声明的模型与请求不一致"),
-    USED("本批已启动，不可重跑"), STORE("不能安全锁定本批"), BUDGET("请求超出本轮或整批限制"),
+    USED("此批已启动，不可重跑"), BUSY("另一批仍在运行或停止中"), STORE("不能安全锁定本批"), BUDGET("请求超出本轮或整批限制"),
     RESPONSE_SIZE("响应过大，已停止，已发送请求仍可能计费"),
     SCOPE("未能证明拒绝在预登记范围内"), OUTBOUND("尝试超出预登记的外发，已拦截"), SERVICE("服务失败或超时"), RATE("服务限流 429"),
     BLANK("final 空白"), TRUNCATED("final 被截断"), MISSING("无公开 final"),

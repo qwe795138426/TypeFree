@@ -28,7 +28,6 @@ import com.typefree.ime.BuildConfig
 import java.lang.ref.WeakReference
 import java.util.UUID
 import okio.Buffer
-import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -52,20 +51,11 @@ private object BindingRevision {
 internal class PilotBudget {
     private val count = AtomicInteger()
     val used get() = count.get()
-    fun reserve() {
+    @Synchronized fun reserve(record: (Int) -> Unit = {}) {
         val n = count.get()
-        guardPilot(n < PilotDeck.LIMIT && count.compareAndSet(n, n + 1), PilotStop.BUDGET)
-    }
-}
-
-internal class PilotTicket(directory: File) {
-    // One explicitly named experiment, not a fresh allowance on every app upgrade.
-    // The previous 195 ticket is never opened, migrated or reset.
-    private val marker = File(directory, "synthetic-semantic-10-196.used")
-    fun spent() = marker.exists()
-    fun consume() {
-        val created = try { marker.createNewFile() } catch (_: Exception) { throw PilotFailure(PilotStop.STORE) }
-        guardPilot(created, PilotStop.USED)
+        guardPilot(n < PilotDeck.LIMIT, PilotStop.BUDGET)
+        record(n + 1) // Fail before the transport if the durable audit entry cannot be recorded.
+        count.incrementAndGet()
     }
 }
 
@@ -76,15 +66,23 @@ internal class PilotSession(
 ) {
     private val selected = current() // identity only; never serialize, display or copy the settings
     val binding = BindingRevision.of(selected)
+    val batchId get() = ticket.id
+    val displayBatchId get() = ticket.displayId
+    fun isBoundTo(snapshot: AppSettings) = snapshot === selected
     private val approved = AtomicReference<String?>()
-    private val port = PilotNetwork(selected, current, { approved.get() == binding }, client)
+    private var starting = false
+    private val activeLease = AtomicReference<PilotBatchLease?>()
+    private val port = PilotNetwork(selected, current, { approved.get() == binding }, client) { count ->
+        (activeLease.get() ?: throw PilotFailure(PilotStop.STORE)).noteDispatch(count)
+    }
     private val pilot = SyntheticPilot(port)
     val model get() = port.model
     val origin get() = port.origin
-    fun approveBalance(displayedBinding: String, prepaidOnly: Boolean) {
+    @Synchronized fun approveBalance(displayedBinding: String, prepaidOnly: Boolean, displayedBatchId: String) {
+        guardPilot(!starting && !ticket.spent(), PilotStop.USED)
         approved.set(null)
         port.checkSelection()
-        guardPilot(prepaidOnly && binding == displayedBinding, PilotStop.COST)
+        guardPilot(prepaidOnly && binding == displayedBinding && batchId == displayedBatchId, PilotStop.COST)
         approved.set(binding)
     }
     fun revokeBalance() { approved.set(null) }
@@ -92,13 +90,28 @@ internal class PilotSession(
         if (ticket.spent()) PilotStop.USED else { port.checkSelection(); null }
     } catch (e: PilotFailure) { e.stop } catch (_: Exception) { PilotStop.STORE }
 
-    suspend fun start(consent: Boolean, progress: (PilotReport) -> Unit): PilotReport {
+    @Synchronized private fun begin(consent: Boolean) {
+        guardPilot(!starting, PilotStop.USED)
         if (!consent) { revokeBalance(); throw PilotFailure(PilotStop.CANCEL) }
-        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         blocked()?.let { throw PilotFailure(it) }
         port.verifyRoute()
-        ticket.consume() // atomic, permanent even after cancellation/failure/process death
-        return try { pilot.run(progress) } finally { revokeBalance() }
+        starting = true // The confirmation belongs to this in-memory session only.
+    }
+
+    suspend fun start(consent: Boolean, progress: (PilotReport) -> Unit): PilotReport {
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+        begin(consent)
+        return try {
+            ticket.claim().use { lease ->
+                port.checkActive()
+                lease.noteApproval(binding)
+                activeLease.set(lease)
+                pilot.run(progress).also { lease.finish(it) }
+            }
+        } finally {
+            activeLease.set(null)
+            revokeBalance()
+        }
     }
     fun cancel() { pilot.cancel(); revokeBalance() }
 }
@@ -112,7 +125,8 @@ private class PilotNetwork(
     private val pinned: AppSettings,
     private val current: () -> AppSettings,
     private val approved: () -> Boolean,
-    client: OkHttpClient
+    client: OkHttpClient,
+    private val noteDispatch: (Int) -> Unit
 ) : PilotPort {
     private val budget = PilotBudget()
     override val sent get() = budget.used
@@ -203,7 +217,8 @@ private class PilotNetwork(
         val outbound = request.newBuilder().post(bytes.toRequestBody(request.body?.contentType())).build()
         guardPilot(inFlight.compareAndSet(null, chain.call()), PilotStop.BUDGET)
         checkActive()
-        budget.reserve()
+        budget.reserve(noteDispatch)
+        checkActive()
         exchangeAllowed.set(true)
         val response = chain.proceed(outbound)
         lastHttp = response.code

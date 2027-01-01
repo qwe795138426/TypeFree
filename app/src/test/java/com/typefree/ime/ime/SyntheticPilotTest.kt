@@ -9,6 +9,7 @@ import com.typefree.ime.network.PilotBudget
 import com.typefree.ime.BuildConfig
 import com.typefree.ime.network.PilotSession
 import com.typefree.ime.network.PilotTicket
+import com.typefree.ime.network.PilotBatchStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -68,7 +69,8 @@ class SyntheticPilotTest {
         var selected = AppSettings(llmConfig = LlmConfig(apiKey = "offline-test-placeholder"))
         var authorized = true
         val directory = folder.newFolder()
-        val lock = PilotTicket(directory)
+        val store = PilotBatchStore(directory)
+        val lock = store.newTicket()
         var code = 200
         var calls = 0
         var unknownLength = false
@@ -96,13 +98,14 @@ class SyntheticPilotTest {
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .body(if (unknownLength) Buffer().writeUtf8(json).asResponseBody() else json.toResponseBody()).build()
         }.build()
-        fun session() = PilotSession({ selected }, lock, client).also {
-            if (authorized && it.blocked() == null) it.approveBalance(it.binding, authorized)
+        fun session(ticket: PilotTicket = lock, approve: Boolean = authorized) = PilotSession({ selected }, ticket, client).also {
+            if (approve && it.blocked() == null) it.approveBalance(it.binding, true, it.batchId)
         }
         suspend fun run(session: PilotSession = session(), progress: (PilotReport) -> Unit = {}): PilotReport {
+            val before = calls
             val report = session.start(true, progress)
-            assertEquals(calls, report.requests); assertEquals(calls, report.rows.sumOf { it.calls })
-            assertEquals(calls, report.rows.sumOf { it.attempts.size })
+            assertEquals(calls - before, report.requests); assertEquals(calls - before, report.rows.sumOf { it.calls })
+            assertEquals(calls - before, report.rows.sumOf { it.attempts.size })
             assertFalse(report.toString().contains("OFFLINE_NONPUBLIC_SENTINEL"))
             assertFalse(report.toString().contains("offline-test-placeholder"))
             return report
@@ -177,21 +180,109 @@ class SyntheticPilotTest {
     @Test fun newTrialRequiresFreshApprovalAndNeverReopens195() = runBlocking {
         val lab = Lab()
         val old = File(lab.directory, "synthetic-semantic-10-v1.used").apply { writeText("spent-195") }
-        val next = File(lab.directory, "synthetic-semantic-10-196.used")
-        fun reopen() = PilotSession({ lab.selected }, PilotTicket(lab.directory), lab.client)
+        val old196 = File(lab.directory, "synthetic-semantic-10-196.used").apply { writeText("spent-196") }
+        fun reopen() = PilotSession({ lab.selected }, PilotTicket(PilotBatchStore(lab.directory), lab.lock.id), lab.client)
         val session = reopen()
+        assertEquals(listOf(195, 196), lab.store.legacySpent())
         assertNull(session.blocked()); refused(session, PilotStop.COST)
-        session.approveBalance(session.binding, true)
+        session.approveBalance(session.binding, true, session.batchId)
         refused(reopen(), PilotStop.COST) // No transfer of the prior screen's consent.
         refused(session, PilotStop.CANCEL, consent = false)
-        assertFalse(next.exists()); assertEquals(0, lab.calls)
+        assertFalse(lab.lock.spent()); assertTrue(lab.store.recent().isEmpty()); assertEquals(0, lab.calls)
         lab.respond = { body(null, "length") }
         val report = lab.run()
         assertEquals(PilotStop.TRUNCATED, report.stop); assertEquals(1, report.requests)
-        assertEquals(0, report.rows.single().writes); assertTrue(next.isFile)
+        assertEquals(0, report.rows.single().writes); assertTrue(lab.lock.spent())
         refused(reopen(), PilotStop.USED); assertEquals(1, lab.calls)
-        assertEquals("spent-195", old.readText())
-        println("TICKETS 195=unchanged 196=fresh-consent/one-claim restart=denied")
+        val persisted = PilotBatchStore(lab.directory).recent().single()
+        assertEquals("TRUNCATED", persisted.outcome); assertEquals(1, persisted.registered)
+        assertEquals("spent-195", old.readText()); assertEquals("spent-196", old196.readText())
+        println("TICKETS 195/196 unchanged; confirmed new batch one claim; restart denied")
+    }
+
+    @Test fun concurrentDraftAndDuplicateClickCannotStartWhileCancellationDrains() = runBlocking {
+        val lab = Lab()
+        val active = lab.session()
+        val next = lab.store.newTicket()
+        val competing = lab.session(next)
+        val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = java.util.concurrent.CountDownLatch(1)
+        lab.onTransport = {
+            if (lab.calls == 1) {
+                entered.complete(Unit)
+                assertTrue(release.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+        }
+        val running = async { lab.run(active) }
+        try {
+            kotlinx.coroutines.withTimeout(5_000) { entered.await() }
+            assertEquals(1, lab.store.recent().single().registered)
+            refused(active, PilotStop.USED) // Same confirmation / double click.
+            refused(competing, PilotStop.BUSY) // Separately approved session still cannot overlap.
+            active.cancel()
+            refused(lab.session(next), PilotStop.BUSY) // Until the canceled call actually exits.
+            assertEquals(1, lab.calls); assertFalse(next.spent())
+        } finally { release.countDown() }
+        val report = running.await()
+        assertEquals(PilotStop.CANCEL, report.stop); assertEquals(1, report.requests)
+        assertEquals(0, report.rows.single().writes)
+        refused(lab.session(PilotTicket(PilotBatchStore(lab.directory), active.batchId)), PilotStop.USED)
+        refused(competing, PilotStop.USED) // Failed to claim; stale consent cannot become a retry.
+        assertEquals("CANCEL", lab.store.recent().single().outcome)
+        assertEquals(1, lab.calls)
+    }
+
+    @Test fun reconstructedProcessCannotResumeClaimedBatchAndFreshOneNeedsOwnConfirmation() = runBlocking {
+        val lab = Lab()
+        // Recreate the persisted state of a process interrupted after registration, without a network call.
+        val bindingInOldProcess = lab.session(approve = false).binding
+        lab.lock.claim().use { it.noteApproval(bindingInOldProcess); it.noteDispatch(1) }
+        val restarted = PilotBatchStore(lab.directory)
+        val interrupted = restarted.recent().single()
+        assertEquals(1, interrupted.registered); assertEquals(bindingInOldProcess, interrupted.binding); assertNull(interrupted.outcome)
+        refused(lab.session(PilotTicket(restarted, lab.lock.id), approve = false), PilotStop.USED)
+        val draft = restarted.newTicket()
+        assertNotEquals(lab.lock.id, draft.id)
+        val open = lab.session(draft, approve = false)
+        refused(open, PilotStop.COST)
+        try { open.approveBalance(open.binding, true, lab.lock.id); fail("old id cannot authorize new draft") }
+        catch (e: PilotFailure) { assertEquals(PilotStop.COST, e.stop) }
+        refused(open, PilotStop.COST); assertEquals(0, lab.calls); assertFalse(draft.spent())
+        open.approveBalance(open.binding, true, open.batchId)
+        val rebuiltScreen = lab.session(PilotTicket(PilotBatchStore(lab.directory), draft.id), approve = false)
+        refused(rebuiltScreen, PilotStop.COST)
+        refused(open, PilotStop.CANCEL, consent = false)
+        assertEquals(0, lab.calls); assertFalse(draft.spent())
+        rebuiltScreen.approveBalance(rebuiltScreen.binding, true, rebuiltScreen.batchId)
+        val run = lab.run(rebuiltScreen)
+        assertNull(run.stop); assertEquals(11, run.requests)
+        assertEquals(8, run.rows.sumOf { it.writes }); assertEquals(8, run.rows.count { it.undo })
+        refused(lab.session(draft, approve = false), PilotStop.USED)
+        assertEquals(11, lab.calls)
+        assertTrue(lab.wireKeys.all { it == setOf("model", "messages", "stream") })
+        val history = restarted.recent()
+        val completed = history.single { it.displayId == draft.displayId }
+        assertEquals("END", completed.outcome); assertEquals(11, completed.registered)
+        assertEquals(listOf("D1", "D2", "D3", "R", "K1", "H", "T", "Q1", "Q2", "W"), completed.rows.map { it.id })
+        assertEquals(2, completed.rows.last().attempts)
+        assertNull(history.single { it.displayId == interrupted.displayId }.outcome)
+        lab.directory.walkTopDown().filter { it.isFile }.forEach { file ->
+            val text = file.readText()
+            assertFalse(text.contains("offline-test-placeholder") || text.contains("OFFLINE_NONPUBLIC_SENTINEL") || text.contains(this@SyntheticPilotTest.draft))
+            assertFalse(PilotDeck.cases().any { it.speech in text || it.doc in text })
+        }
+    }
+
+    @Test fun accountRebindInvalidatesConfirmedDraftBeforeAnyDispatch() = runBlocking {
+        val lab = Lab()
+        val old = lab.session()
+        lab.selected = lab.selected.copy(llmConfig = lab.selected.llmConfig.copy(apiKey = "different-synthetic-only"))
+        refused(old, PilotStop.ROUTE)
+        val next = lab.session(lab.store.newTicket(), approve = false)
+        try { next.approveBalance(old.binding, true, next.batchId); fail("wrong displayed binding") }
+        catch (e: PilotFailure) { assertEquals(PilotStop.COST, e.stop) }
+        refused(next, PilotStop.COST)
+        assertEquals(0, lab.calls); assertTrue(lab.store.recent().isEmpty())
     }
 
     @Test fun safeNeedRefusalKeepsFailureAndContinuesOnlyFreshFixedCases() = runBlocking {
@@ -622,7 +713,7 @@ class SyntheticPilotTest {
         refused(pinned, PilotStop.ROUTE)
         val renewed = PilotSession({ l.selected }, l.lock, l.client)
         assertNotEquals(pinned.binding, renewed.binding)
-        try { renewed.approveBalance(pinned.binding, true); fail("stale consent") }
+        try { renewed.approveBalance(pinned.binding, true, renewed.batchId); fail("stale consent") }
         catch (e: PilotFailure) { assertEquals(PilotStop.COST, e.stop) }
         refused(renewed, PilotStop.COST)
         l.selected = a.copy(llmConfig = a.llmConfig.copy(presetId = "other")); refused(l.session(), PilotStop.ROUTE)
@@ -868,11 +959,11 @@ class PilotBuildGateTest {
     @get:Rule val folder = TemporaryFolder()
     @Test fun compileTimeGateCannotBeChangedByApproval() {
         val selected = AppSettings()
-        val marker = PilotTicket(folder.root)
+        val marker = PilotBatchStore(folder.root).newTicket()
         val s = PilotSession({ selected }, marker)
         if (!BuildConfig.SEMANTIC_PILOT_TRIAL) {
             assertEquals(PilotStop.DISABLED, s.blocked())
-            try { s.approveBalance(s.binding, true); fail("disabled variant") }
+            try { s.approveBalance(s.binding, true, s.batchId); fail("disabled variant") }
             catch (e: PilotFailure) { assertEquals(PilotStop.DISABLED, e.stop) }
         } else assertNull(s.blocked())
         assertFalse(marker.spent())
