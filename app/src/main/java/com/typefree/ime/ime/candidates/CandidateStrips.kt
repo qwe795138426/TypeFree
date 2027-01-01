@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
@@ -565,69 +566,76 @@ fun CandidateStrip(
                 modifier = Modifier.weight(1f)
             )
         } else {
-            // 1. Primary 1st candidate riveted at X = 12.dp (0px horizontal shift regardless of pinyin length)
-            val firstCand = candidates.first()
-            CandidateChipItem(
-                index = 0,
-                cand = firstCand,
-                isFirst = true,
-                codetableEnhancerActive = codetableEnhancerActive,
-                isPinned = firstCand.text in pinnedWordsForCurrentCode,
-                onClick = { onSelectCandidate(0) },
-                onPin = { onPinCandidate(firstCand.text) },
-                onUnpin = { onUnpinCandidate(firstCand.text) },
-                onBlock = { onBlockCandidate(firstCand.text) }
-            )
-
-            val tailStart = CandidatePaginationGuard.FIRST_LAZY_INDEX
-            val renderChoice: @Composable (Int) -> Unit = { index ->
-                val cand = candidates[index]
-                CandidateChipItem(
-                    index = index, cand = cand, isFirst = false,
-                    codetableEnhancerActive = codetableEnhancerActive,
-                    isPinned = cand.text in pinnedWordsForCurrentCode,
-                    onClick = { onSelectCandidate(index) },
-                    onPin = { onPinCandidate(cand.text) },
-                    onUnpin = { onUnpinCandidate(cand.text) },
-                    onBlock = { onBlockCandidate(cand.text) }
-                )
-            }
-            // Avoid a separate subcomposition for each common-case chip on every keypress.
-            // The tail stays virtualized even when Rime has already supplied hundreds of words.
-            LazyRow(
-                state = strip,
+            val hasAlternatives = candidates.size > 1 || showCloud || emojiSuggestions.any { it.isNotBlank() }
+            Layout(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                item(key = "head", contentType = "head") {
-                    Row(
+                measurePolicy = candidateLaneMeasurePolicy(hasAlternatives),
+                content = {
+                    // The first candidate stays fixed; only alternatives scroll.
+                    val firstCand = candidates.first()
+                    CandidateChipItem(
+                        index = 0,
+                        cand = firstCand,
+                        isFirst = true,
+                        codetableEnhancerActive = codetableEnhancerActive,
+                        isPinned = firstCand.text in pinnedWordsForCurrentCode,
+                        onClick = { onSelectCandidate(0) },
+                        onPin = { onPinCandidate(firstCand.text) },
+                        onUnpin = { onUnpinCandidate(firstCand.text) },
+                        onBlock = { onBlockCandidate(firstCand.text) }
+                    )
+
+                    val tailStart = CandidatePaginationGuard.FIRST_LAZY_INDEX
+                    val renderChoice: @Composable (Int) -> Unit = { index ->
+                        val cand = candidates[index]
+                        CandidateChipItem(
+                            index = index, cand = cand, isFirst = false,
+                            codetableEnhancerActive = codetableEnhancerActive,
+                            isPinned = cand.text in pinnedWordsForCurrentCode,
+                            onClick = { onSelectCandidate(index) },
+                            onPin = { onPinCandidate(cand.text) },
+                            onUnpin = { onUnpinCandidate(cand.text) },
+                            onBlock = { onBlockCandidate(cand.text) }
+                        )
+                    }
+                    // Avoid a separate subcomposition for each common-case chip on every keypress.
+                    // The tail stays virtualized even when Rime has already supplied hundreds of words.
+                    LazyRow(
+                        state = strip,
                         modifier = Modifier.fillMaxHeight(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        if (candidates.size >= 2) renderChoice(1)
-                        if (showCloud && cloudCandidate != null) {
-                            Box(
-                                Modifier.fillMaxHeight().clickable { onCloudSelect(cloudCandidate) }.padding(horizontal = 6.dp),
-                                contentAlignment = Alignment.Center
+                        item(key = "head", contentType = "head") {
+                            Row(
+                                modifier = Modifier.fillMaxHeight(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text("☁ " + cloudCandidate.text, color = palette.panelAccent,
-                                    fontSize = metrics.candidateFontSizeSp.sp, maxLines = 1)
+                                if (candidates.size >= 2) renderChoice(1)
+                                if (showCloud && cloudCandidate != null) {
+                                    Box(
+                                        Modifier.fillMaxHeight().clickable { onCloudSelect(cloudCandidate) }.padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text("☁ " + cloudCandidate.text, color = palette.panelAccent,
+                                            fontSize = metrics.candidateFontSizeSp.sp, maxLines = 1)
+                                    }
+                                }
+                                emojiSuggestions.forEach { glyph ->
+                                    if (glyph.isNotBlank()) EmojiSuggestionChip(
+                                        glyph = glyph, onClick = { onSelectEmojiSuggestion?.invoke(glyph) }
+                                    )
+                                }
+                                for (index in 2 until minOf(candidates.size, tailStart)) renderChoice(index)
                             }
                         }
-                        emojiSuggestions.forEach { glyph ->
-                            if (glyph.isNotBlank()) EmojiSuggestionChip(
-                                glyph = glyph, onClick = { onSelectEmojiSuggestion?.invoke(glyph) }
-                            )
+                        items((candidates.size - tailStart).coerceAtLeast(0), key = { it + tailStart }) { offset ->
+                            renderChoice(offset + tailStart)
                         }
-                        for (index in 2 until minOf(candidates.size, tailStart)) renderChoice(index)
                     }
                 }
-                items((candidates.size - tailStart).coerceAtLeast(0), key = { it + tailStart }) { offset ->
-                    renderChoice(offset + tailStart)
-                }
-            }
+            )
         }
 
         // 2.5 Optional `orq` Date Offset Stepper Buttons (`[-1天]` `[+1天]`)
