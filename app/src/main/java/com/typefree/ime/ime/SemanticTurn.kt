@@ -94,14 +94,19 @@ state 一般 final；已撤回为 withdrawn 配 keep/none；指代、资料或�
         return if (current()) patches.getOrNull(index) else null
     }
 
-    suspend fun resolve(complete: suspend (String) -> String): VoiceResult {
+    suspend fun resolve(complete: suspend (String) -> String): VoiceResult = resolveWithTimedTransport { input ->
+        withTimeoutOrNull(9_000L) { complete(input) } ?: error("timeout")
+    }
+
+    // The trial owns its per-call deadline so that timeout is recorded as a batch failure, not an IME hold.
+    internal suspend fun resolveWithTimedTransport(complete: suspend (String) -> String): VoiceResult {
         if (!current()) return unchanged()
         if (speech.length !in 1..4096 || !valid(speech)) return hold("口述过长或异常，未写入，请分段核对")
         var remaining = 2
         suspend fun request(data: JsonObject, review: Boolean = false): Proposal {
             currentCoroutineContext().ensureActive()
             check(remaining-- > 0 && current())
-            val reply = withTimeoutOrNull(9_000L) { complete(data.toString()) } ?: error("timeout")
+            val reply = complete(data.toString())
             currentCoroutineContext().ensureActive()
             check(current())
             return decode(reply, review)

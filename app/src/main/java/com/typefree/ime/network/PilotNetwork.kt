@@ -58,7 +58,10 @@ internal class PilotBudget {
     }
 }
 
-internal class PilotTicket(private val marker: File) {
+internal class PilotTicket(directory: File) {
+    // One explicitly named experiment, not a fresh allowance on every app upgrade.
+    // The previous 195 ticket is never opened, migrated or reset.
+    private val marker = File(directory, "synthetic-semantic-10-196.used")
     fun spent() = marker.exists()
     fun consume() {
         val created = try { marker.createNewFile() } catch (_: Exception) { throw PilotFailure(PilotStop.STORE) }
@@ -100,6 +103,8 @@ internal class PilotSession(
     fun cancel() { pilot.cancel(); revokeBalance() }
 }
 
+private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
+
 /** A fresh isolated engine uses the normal app resolver and semanticFinal. Never touch the
  * shared IME client's dispatcher. The application interceptor counts attempts before I/O;
  * the exchange interceptor denies follow-ups even within the same logical OkHttp Call. */
@@ -117,7 +122,7 @@ private class PilotNetwork(
     private val exchangeAllowed = AtomicBoolean()
     @Volatile override var lastHttp = 0
         private set
-    @Volatile override var output = OutputCheck.UNKNOWN
+    @Volatile override var output: OutputCheck = OutputCheck.UNKNOWN
         private set
     @Volatile override var claim = ModelClaim.UNKNOWN
         private set
@@ -187,17 +192,33 @@ private class PilotNetwork(
             messages[0].asJsonObject["content"].asString == SemanticTurn.systemFor(expected) &&
             messages[1].asJsonObject["role"].asString == "user" &&
             messages[1].asJsonObject["content"].asString == expected, PilotStop.SCOPE)
-        // Bound input by actual UTF-8 wire bytes, not a guessed token count. Only this
-        // isolated client adds the output cap. No thought/model/config overrides.
-        payload.addProperty("max_tokens", PilotDeck.OUTPUT_LIMIT)
+        // The shared engine may supply provider hints. Only this trial sends the
+        // service defaults, never a token cap, sampling override or thinking option.
+        payload.remove("temperature")
+        payload.remove("thinking")
+        payload.remove("reasoning_effort")
+        guardPilot(payload.keySet() == setOf("model", "messages", "stream"), PilotStop.SCOPE)
         val bytes = payload.toString().toByteArray(Charsets.UTF_8)
         guardPilot(bytes.size <= PilotDeck.BODY_LIMIT, PilotStop.BUDGET)
-        val limited = request.newBuilder().post(bytes.toRequestBody(request.body?.contentType())).build()
+        val outbound = request.newBuilder().post(bytes.toRequestBody(request.body?.contentType())).build()
         guardPilot(inFlight.compareAndSet(null, chain.call()), PilotStop.BUDGET)
         checkActive()
         budget.reserve()
         exchangeAllowed.set(true)
-        return chain.proceed(limited).also { lastHttp = it.code }
+        val response = chain.proceed(outbound)
+        lastHttp = response.code
+        try {
+            // Application interceptor: bound decoded bytes before the engine's string()
+            // even for transparent gzip/chunked responses. Do not parse a prefix.
+            if (lastHttp == 200) response.body?.let { body ->
+                guardPilot(body.contentLength() <= MAX_RESPONSE_BYTES &&
+                    !body.source().request(MAX_RESPONSE_BYTES + 1), PilotStop.RESPONSE_SIZE)
+            }
+            return response
+        } catch (e: Exception) {
+            response.close()
+            throw e
+        }
     }
 
     override suspend fun send(input: String): String {
@@ -205,7 +226,7 @@ private class PilotNetwork(
         guardPilot(sent < PilotDeck.LIMIT && next.compareAndSet(null, input), PilotStop.BUDGET)
         lastHttp = 0; finish = PilotFinish.NONE; claim = ModelClaim.UNKNOWN; output = OutputCheck.UNKNOWN
         try {
-            val answer = engine.semanticFinal(pinned, input)
+            val answer = engine.semanticFinal(pinned, input, openAiTimeoutMs = PilotDeck.REQUEST_TIMEOUT_MS)
             guardPilot(lastHttp == 200 && answer.modelName == model, PilotStop.ROUTE)
             finish = PilotFinish.STOP
             // Exact requested aliases can be echoed. There is no verified cross-name
@@ -216,26 +237,16 @@ private class PilotNetwork(
                 else -> ModelClaim.DIFFERENT
             }
             guardPilot(claim != ModelClaim.DIFFERENT, PilotStop.MODEL)
-            // An estimate is never a substitute for a reported count. Apply this gate
-            // before exposing either the initial proposal or the review to the editor.
+            // Only the strict, top-level reported completion count is evidence.
+            // Never add reasoning details a second time or use estimated totals.
             output = when (val report = answer.reportedCompletion) {
                 ReportedCompletion.NoUsage -> OutputCheck.NO_USAGE
                 ReportedCompletion.NoCount -> OutputCheck.NO_COUNT
                 ReportedCompletion.Invalid -> OutputCheck.INVALID
-                is ReportedCompletion.Count -> if (report.tokens > PilotDeck.OUTPUT_LIMIT.toBigInteger())
-                    OutputCheck.OVER else OutputCheck.WITHIN
+                is ReportedCompletion.Count -> if (report.tokens.bitLength() <= 63)
+                    OutputCheck.Reported(report.tokens.toLong()) else OutputCheck.INVALID
             }
             guardPilot(output != OutputCheck.INVALID, PilotStop.USAGE)
-            guardPilot(output != OutputCheck.OVER, PilotStop.BUDGET)
-            // Preserve the pre-existing supplementary bound for explicitly reported
-            // separate reasoning usage, but never treat it as proof of a missing count.
-            answer.tokenUsage?.takeUnless { it.isEstimated }?.let { usage ->
-                if (usage.reasoningTokens > PilotDeck.OUTPUT_LIMIT ||
-                    usage.completionTokens > PilotDeck.OUTPUT_LIMIT - usage.reasoningTokens) {
-                    output = OutputCheck.OVER
-                    throw PilotFailure(PilotStop.BUDGET)
-                }
-            }
             checkActive()
             return answer.text
         } catch (e: FinalFailure) {

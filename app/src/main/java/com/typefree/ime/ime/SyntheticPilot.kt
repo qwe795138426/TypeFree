@@ -3,12 +3,13 @@ package com.typefree.ime.ime
 import com.google.gson.JsonParser
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** The two inputs are immutable synthetic strings. No Android service, IC, storage or text entry. */
 internal object PilotDeck {
+    const val REQUEST_TIMEOUT_MS = 120_000L
     const val LIMIT = 11
-    const val OUTPUT_LIMIT = 768
     const val BODY_LIMIT = 8192
     const val SPOKEN_DRAFT = "大家下午三点到四点在204室开会。"
     enum class Kind { EXACT, SECOND, KEEP, HALF, LITERAL, WRITE }
@@ -35,6 +36,7 @@ internal enum class PilotStop(val label: String) {
     CANCEL("已取消"), ROUTE("来源、模型或设置不符合"), COST("未授权本连接使用已有余额"),
     DISABLED("非评测试用构建"), FUNDS("余额不足或计费拒绝"), MODEL("响应声明的模型与请求不一致"),
     USED("本批已启动，不可重跑"), STORE("不能安全锁定本批"), BUDGET("请求超出本轮或整批限制"),
+    RESPONSE_SIZE("响应过大，已停止，已发送请求仍可能计费"),
     SCOPE("超出预登记范围"), SERVICE("服务失败或超时"), RATE("服务限流 429"),
     BLANK("final 空白"), TRUNCATED("final 被截断"), MISSING("无公开 final"),
     USAGE("返回的输出用量格式异常"), PROTOCOL("公开响应协议不符"), WRITE("发现错误写入企图，已拦截"), UNDO("写入或撤销回读不符")
@@ -46,9 +48,12 @@ internal enum class PilotFinish { NONE, STOP, LENGTH, OTHER }
 internal enum class ModelClaim(val label: String) {
     UNKNOWN("未验证"), OMITTED("未返回模型，未验证"), SAME("返回名称一致，非身份认证"), DIFFERENT("返回名称不一致")
 }
-internal enum class OutputCheck(val label: String) {
-    UNKNOWN("用量未验证"), NO_USAGE("未报用量，未验证"), NO_COUNT("未报输出数，未验证"),
-    INVALID("输出用量畸形"), WITHIN("上报输出未超限"), OVER("上报输出超限")
+internal sealed class OutputCheck(val label: String) {
+    data object UNKNOWN : OutputCheck("用量未验证")
+    data object NO_USAGE : OutputCheck("未报用量，未验证")
+    data object NO_COUNT : OutputCheck("未报输出数，未验证")
+    data object INVALID : OutputCheck("输出用量畸形")
+    data class Reported(val tokens: Long) : OutputCheck("服务上报输出 $tokens tokens，非账单")
 }
 internal data class PilotAttempt(val http: Int, val finish: PilotFinish, val waitMs: Long, val model: ModelClaim,
                                 val output: OutputCheck)
@@ -163,7 +168,10 @@ internal class SyntheticPilot(private val port: PilotPort) {
                 val id = reviewId(input)
                 val before = port.sent
                 val start = System.nanoTime()
-                val raw = try { port.send(input) } finally {
+                val raw = try {
+                    withTimeoutOrNull(PilotDeck.REQUEST_TIMEOUT_MS) { port.send(input) }
+                        ?: throw PilotFailure(PilotStop.SERVICE)
+                } finally {
                     if (port.sent > before) {
                         val scope = if (id.isEmpty()) "口述" else if (first?.anchor.isNullOrEmpty()) "口述+成稿" else "口述+成稿+口述原稿"
                         row = row.copy(outbound = row.outbound + scope, attempts = row.attempts +
@@ -200,7 +208,7 @@ internal class SyntheticPilot(private val port: PilotPort) {
 
         suspend fun perform(update: () -> Unit) {
             update()
-            val action = turn.resolve { request(it, update) }
+            val action = turn.resolveWithTimedTransport { request(it, update) }
             active()
             // SemanticTurn intentionally converts transport errors to an IME hold. Do not
             // mistake that fallback for a successful withdrawal or advance the batch.

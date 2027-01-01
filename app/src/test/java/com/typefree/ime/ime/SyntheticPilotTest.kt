@@ -9,10 +9,13 @@ import com.typefree.ime.network.PilotBudget
 import com.typefree.ime.BuildConfig
 import com.typefree.ime.network.PilotSession
 import com.typefree.ime.network.PilotTicket
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.*
@@ -64,19 +67,25 @@ class SyntheticPilotTest {
     private inner class Lab {
         var selected = AppSettings(llmConfig = LlmConfig(apiKey = "offline-test-placeholder"))
         var authorized = true
-        val lock = PilotTicket(File(folder.newFolder(), "batch.used"))
+        val directory = folder.newFolder()
+        val lock = PilotTicket(directory)
         var code = 200
         var calls = 0
+        var unknownLength = false
+        var onTransport: (okhttp3.Interceptor.Chain) -> Unit = {}
+        val wireKeys = mutableListOf<Set<String>>()
         val speeches = mutableListOf<String>()
         var respond: (JsonObject) -> String = { body(normal(it)) }
         val client = OkHttpClient.Builder().dns(object : okhttp3.Dns {
             override fun lookup(hostname: String): List<java.net.InetAddress> = throw AssertionError("network forbidden")
         }).addInterceptor { chain ->
             calls++
+            onTransport(chain)
             val buffer = Buffer(); chain.request().body!!.writeTo(buffer)
             assertTrue(buffer.size <= PilotDeck.BODY_LIMIT)
             val wire = JsonParser.parseString(buffer.readUtf8()).asJsonObject
-            assertEquals(768, wire["max_tokens"].asInt); assertEquals(selected.llmConfig.model, wire["model"].asString)
+            wireKeys.add(wire.keySet().toSet())
+            assertEquals(selected.llmConfig.model, wire["model"].asString)
             assertFalse(wire["stream"].asBoolean)
             val messages = wire["messages"].asJsonArray
             assertEquals(2, messages.size())
@@ -85,7 +94,7 @@ class SyntheticPilotTest {
             speeches.add(input["speech"].asString)
             val json = respond(input)
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
-                .body(json.toResponseBody()).build()
+                .body(if (unknownLength) Buffer().writeUtf8(json).asResponseBody() else json.toResponseBody()).build()
         }.build()
         fun session() = PilotSession({ selected }, lock, client).also {
             if (authorized && it.blocked() == null) it.approveBalance(it.binding, authorized)
@@ -98,6 +107,91 @@ class SyntheticPilotTest {
             assertFalse(report.toString().contains("offline-test-placeholder"))
             return report
         }
+    }
+
+    @Test fun slowTrialFinalOutlivesTheKeyboardDeadline() = runBlocking {
+        val c = PilotDeck.cases().first()
+        val keyboard = async {
+            val turn = UnifiedSpeech().semanticTurn(c.speech, VoiceDocument(c.doc, start = 0), true, { true }) { -1 }
+            turn.resolve { input ->
+                delay(10_500)
+                normal(JsonParser.parseString(input).asJsonObject)
+            }
+        }
+        val lab = Lab()
+        val deadlines = mutableListOf<Pair<Long, Int>>()
+        lab.onTransport = { chain ->
+            deadlines += chain.call().timeout().timeoutNanos() to chain.readTimeoutMillis()
+            if (lab.calls == 1) Thread.sleep(9_300)
+        }
+        val report = lab.run()
+        val first = report.rows.first()
+        assertTrue(keyboard.await() is VoiceResult.Hold)
+        assertTrue(first.attempts.single().waitMs >= 9_000)
+        assertNull(report.stop); assertEquals(1, first.writes); assertTrue(first.undo)
+        assertEquals(11, report.requests)
+        assertEquals(List(11) { 120_000_000_000L to 120_000 }, deadlines)
+        println("DEADLINE keyboard=hold trialMs=" + first.attempts.single().waitMs + " call/readMs=120000 D1=write+undo W=2")
+    }
+
+    @Test fun transportTimeoutAndInFlightCancellationStopTheBatch() = runBlocking {
+        for (cancel in listOf(false, true)) {
+            val lab = Lab(); val session = lab.session()
+            val entered = kotlinx.coroutines.CompletableDeferred<Unit>()
+            lab.onTransport = { chain ->
+                entered.complete(Unit)
+                if (cancel) {
+                    val until = System.nanoTime() + 3_000_000_000L
+                    while (!chain.call().isCanceled() && System.nanoTime() < until) Thread.sleep(10)
+                    assertTrue("cancel must reach the active Call", chain.call().isCanceled())
+                }
+                throw java.net.SocketTimeoutException("synthetic timeout")
+            }
+            val result = async { lab.run(session) }
+            kotlinx.coroutines.withTimeout(5_000) { entered.await() }
+            if (cancel) session.cancel()
+            val report = result.await()
+            assertEquals(if (cancel) PilotStop.CANCEL else PilotStop.SERVICE, report.stop)
+            assertEquals(1, report.requests); assertEquals(0, report.rows.single().writes)
+            refused(lab.session(), PilotStop.USED); assertEquals(1, lab.calls)
+            println("IN_FLIGHT stop=" + report.stop + " attempts=1 writes=0 restart=denied")
+        }
+    }
+
+    @Test fun ordinaryTransportKeepsItsNineSecondDeadline() = runBlocking {
+        val lab = Lab()
+        lab.onTransport = { chain ->
+            assertEquals(9_000_000_000L, chain.call().timeout().timeoutNanos())
+            assertEquals(9_000, chain.readTimeoutMillis())
+        }
+        val input = JsonObject().apply {
+            addProperty("speech", PilotDeck.cases().first().speech)
+            add("available", com.google.gson.JsonArray())
+        }
+        val engine = com.typefree.ime.network.AiPipelineEngine(lab.client)
+        assertEquals(normal(input), engine.semanticFinal(lab.selected, input.toString()).text)
+        assertEquals(1, lab.calls); assertFalse(lab.lock.spent())
+        println("CONTROL keyboard call/readMs=9000")
+    }
+
+    @Test fun newTrialRequiresFreshApprovalAndNeverReopens195() = runBlocking {
+        val lab = Lab()
+        val old = File(lab.directory, "synthetic-semantic-10-v1.used").apply { writeText("spent-195") }
+        val next = File(lab.directory, "synthetic-semantic-10-196.used")
+        fun reopen() = PilotSession({ lab.selected }, PilotTicket(lab.directory), lab.client)
+        val session = reopen()
+        assertNull(session.blocked()); refused(session, PilotStop.COST)
+        session.approveBalance(session.binding, true)
+        refused(reopen(), PilotStop.COST) // No transfer of the prior screen's consent.
+        refused(session, PilotStop.CANCEL, consent = false)
+        assertFalse(next.exists()); assertEquals(0, lab.calls)
+        lab.respond = { body(null, "length") }
+        val report = lab.run()
+        assertEquals(PilotStop.TRUNCATED, report.stop); assertEquals(1, report.requests)
+        assertEquals(0, report.rows.single().writes); assertTrue(next.isFile)
+        refused(reopen(), PilotStop.USED); assertEquals(1, lab.calls)
+        assertEquals("spent-195", old.readText())
+        println("TICKETS 195=unchanged 196=fresh-consent/one-claim restart=denied")
     }
 
     @Test fun defensiveFinalsStopAtOneAttemptBeforeAnyEditorWrite() = runBlocking {
@@ -272,57 +366,94 @@ class SyntheticPilotTest {
         println("PREFLIGHT consent/cost/default/source/http/context/incognito attempts=0 ticket=unused")
     }
 
-    @Test fun overReportedCompletionAndAmbiguousCountsStop() = runBlocking {
-        for ((usage, reason) in listOf(
-            "\"completion_tokens\":769" to PilotStop.BUDGET,
-            "\"completion_tokens\":769,\"completion_tokens\":2" to PilotStop.PROTOCOL
-        )) {
-            val l = Lab()
-            l.respond = { msg -> "{\"usage\":{$usage}," + body(normal(msg)).drop(1) }
-            val r = l.run(); assertEquals(reason, r.stop); assertEquals(1, r.requests)
-            assertEquals(0, r.rows.single().writes)
-            println("TOKENS $reason attempts=1 writes=0")
+    @Test fun onlyModelMessagesAndNonStreamingReachTheTransportInEveryMode() = runBlocking {
+        for (mode in com.typefree.ime.data.ThinkingMode.entries) {
+            val lab = Lab()
+            lab.selected = lab.selected.copy(llmConfig = lab.selected.llmConfig.copy(model = "deepseek-flash", thinkingMode = mode))
+            val report = lab.run()
+            assertNull(report.stop); assertEquals(11, lab.calls)
+            lab.wireKeys.forEach { assertEquals(mode.name, setOf("model", "messages", "stream"), it) }
+            assertEquals(mode, lab.selected.llmConfig.thinkingMode)
         }
+    }
+
+    @Test fun longCompleteFinalStillRequiresStopAndExactAuthorization() = runBlocking {
+        for (reason in listOf("stop", "length", "content_filter", "tool_calls")) {
+            val lab = Lab()
+            lab.respond = { msg ->
+                // Valid JSON whitespace makes the public final long without changing any of the locked actions.
+                val json = normal(msg).replaceFirst("{", "{" + " \n\t".repeat(1200))
+                "{\"usage\":{\"completion_tokens\":4096,\"completion_tokens_details\":{\"reasoning_tokens\":1024}}," +
+                    body(json, reason).drop(1)
+            }
+            val report = lab.run()
+            if (reason == "stop") {
+                assertNull(report.stop); assertEquals(11, report.requests)
+                assertTrue(report.rows.all { it.clientOk && it.modelOk })
+                assertEquals(8, report.rows.sumOf { it.writes }); assertEquals(8, report.rows.count { it.undo })
+                assertTrue(report.rows.flatMap { it.attempts }.all { it.output.label.contains("4096") })
+            } else {
+                assertEquals(PilotStop.TRUNCATED, report.stop); assertEquals(1, report.requests)
+                assertEquals(0, report.rows.single().writes); assertEquals("—", report.rows.single().first)
+            }
+        }
+    }
+
+    @Test fun longAnswerCannotGrantItselfApprovalOrBypassTheReview() = runBlocking {
+        for (onReview in listOf(false, true)) {
+            val lab = Lab()
+            lab.respond = { msg ->
+                if (onReview && !msg.has("review")) withUsage(msg, "{\"completion_tokens\":4096}")
+                else body(normal(msg).dropLast(1) + " ".repeat(3000) + ",\"approved\":\"true\"}")
+            }
+            val report = lab.run()
+            assertEquals(PilotStop.PROTOCOL, report.stop)
+            assertEquals(if (onReview) 11 else 1, report.requests)
+            assertEquals(0, report.rows.last().writes); assertTrue(report.rows.last().cards.isEmpty())
+            refused(lab.session(), PilotStop.USED)
+        }
+    }
+
+    @Test fun oversizedEnvelopeStopsEvenWithoutContentLength() = runBlocking {
+        for (unknown in listOf(false, true)) {
+            val lab = Lab(); lab.unknownLength = unknown
+            lab.respond = { msg -> body(normal(msg)) + " ".repeat(2 * 1024 * 1024) }
+            val report = lab.run()
+            assertEquals("RESPONSE_SIZE", report.stop?.name); assertEquals(1, report.requests)
+            assertEquals(0, report.rows.single().writes); refused(lab.session(), PilotStop.USED)
+        }
+    }
+
+    @Test fun duplicateReportedCountsStillStop() = runBlocking {
+        val lab = Lab()
+        lab.respond = { withUsage(it, "{\"completion_tokens\":769,\"completion_tokens\":2}") }
+        val report = lab.run(); assertEquals(PilotStop.PROTOCOL, report.stop)
+        assertEquals(1, report.requests); assertEquals(0, report.rows.single().writes)
     }
 
     private fun withUsage(input: JsonObject, usage: String): String =
         "{\"usage\":$usage," + body(normal(input)).drop(1)
 
     @Test fun topLevelCountSurvivesOptionalAndMalformedSiblings() = runBlocking {
-        val variants = linkedMapOf(
-            "plain" to "",
-            "completion-null" to ",\"completion_tokens_details\":null",
-            "prompt-null" to ",\"prompt_tokens_details\":null",
-            "both-null" to ",\"completion_tokens_details\":null,\"prompt_tokens_details\":null",
-            "bad-cache" to ",\"prompt_tokens_details\":{\"cached_tokens\":\"unknown\"}",
-            "total-null" to ",\"total_tokens\":null"
+        val variants = listOf(
+            "", ",\"completion_tokens_details\":null", ",\"prompt_tokens_details\":null",
+            ",\"completion_tokens_details\":null,\"prompt_tokens_details\":null",
+            ",\"prompt_tokens_details\":{\"cached_tokens\":\"unknown\"}", ",\"total_tokens\":null"
         )
-        for ((label, extras) in variants) {
-            val lab = Lab()
-            lab.respond = { msg -> withUsage(msg, "{\"completion_tokens\":769$extras}") }
-            val report = lab.run(); val row = report.rows.single()
-            assertEquals(label, PilotStop.BUDGET, report.stop); assertEquals(1, lab.calls)
-            assertEquals(OutputCheck.OVER, row.attempts.single().output)
-            assertEquals(0, row.writes); assertNull(row.writeMicros); assertTrue(row.cards.isEmpty())
-            assertFalse(row.modelOk); assertTrue(lab.lock.spent())
-            println("BOUNDARY $label 769 BUDGET attempts=1 writes=0")
-        }
-        // Same sibling variants, distributed across one ordinary 10-turn run.
         val ok = Lab()
         ok.respond = { msg ->
-            val extras = variants.values.elementAt((ok.calls - 1) % variants.size)
-            withUsage(msg, "{\"completion_tokens\":768$extras}")
+            val extras = variants[(ok.calls - 1) % variants.size]
+            withUsage(msg, "{\"completion_tokens\":769$extras}")
         }
         val report = ok.run()
         assertNull(report.stop); assertEquals(11, ok.calls); assertEquals(10, report.rows.size)
-        assertTrue(report.rows.flatMap { it.attempts }.all { it.output == OutputCheck.WITHIN })
+        assertTrue(report.rows.flatMap { it.attempts }.all { it.output.label.contains("769") })
         assertEquals(8, report.rows.sumOf { it.writes }); assertEquals(8, report.rows.count { it.undo })
-        println("BOUNDARY 768 all-siblings WITHIN attempts=11 writes=8 undo=8")
     }
 
     @Test fun malformedUsageIsNotAnEstimateOrAnAbsentReport() = runBlocking {
         val bad = listOf("null", "[]", "\"unknown\"") +
-            listOf("null", "-1", "768.5", "\"768\"", "true", "[]", "{}").map { "{\"completion_tokens\":$it}" }
+            listOf("null", "-1", "768.5", "\"768\"", "1e3", "-0", "true", "[]", "{}").map { "{\"completion_tokens\":$it}" }
         for (usage in bad) {
             val lab = Lab(); lab.respond = { msg -> withUsage(msg, usage) }
             val report = lab.run(); val row = report.rows.single()
@@ -331,9 +462,9 @@ class SyntheticPilotTest {
             assertEquals(0, row.writes); assertNull(row.writeMicros)
         }
         val huge = Lab(); huge.respond = { withUsage(it, "{\"completion_tokens\":18446744073709551616}") }
-        val overflow = huge.run(); assertEquals(PilotStop.BUDGET, overflow.stop)
+        val overflow = huge.run(); assertEquals(PilotStop.USAGE, overflow.stop)
         assertEquals(0, overflow.rows.single().writes); assertEquals(1, overflow.requests)
-        println("USAGE invalid=" + bad.size + " each=USAGE/1/0 overflow=BUDGET/1/0")
+        println("USAGE invalid=" + bad.size + " each=USAGE/1/0 overflow=USAGE/1/0")
     }
 
     @Test fun absenceAndPartialReportStayUnverifiedAndReviewCannotBorrowPriorCount() = runBlocking {
@@ -341,17 +472,17 @@ class SyntheticPilotTest {
         lab.respond = { msg -> when (lab.calls) {
             1 -> body(normal(msg))
             2 -> withUsage(msg, "{\"prompt_tokens\":12}")
-            11 -> withUsage(msg, "{\"completion_tokens_details\":null,\"completion_tokens\":769}")
-            else -> withUsage(msg, "{\"completion_tokens\":768}")
+            11 -> withUsage(msg, "{\"completion_tokens_details\":null}")
+            else -> withUsage(msg, "{\"completion_tokens\":65536}")
         } }
         val r = lab.run(); val w = r.rows.last()
         assertEquals(OutputCheck.NO_USAGE, r.rows[0].attempts.single().output)
         assertEquals(OutputCheck.NO_COUNT, r.rows[1].attempts.single().output)
-        assertEquals(listOf(OutputCheck.WITHIN, OutputCheck.OVER), w.attempts.map { it.output })
-        assertEquals(PilotStop.BUDGET, r.stop); assertEquals(11, r.requests); assertEquals(2, w.calls)
-        assertTrue(w.modelOk); assertEquals(0, w.writes); assertNull(w.writeMicros); assertFalse(w.undo)
-        assertEquals(7, r.rows.count { it.undo }); refused(lab.session(), PilotStop.USED); assertEquals(11, lab.calls)
-        println("USAGE NO_USAGE/NO_COUNT W=WITHIN,OVER BUDGET attempts=11 wAttempts=2 wWrites=0 restart=denied")
+        assertTrue(w.attempts.first().output.label.contains("65536"))
+        assertEquals(OutputCheck.NO_COUNT, w.attempts.last().output)
+        assertNull(r.stop); assertEquals(11, r.requests); assertEquals(2, w.calls)
+        assertTrue(w.modelOk); assertEquals(1, w.writes); assertTrue(w.undo)
+        assertEquals(8, r.rows.count { it.undo }); refused(lab.session(), PilotStop.USED); assertEquals(11, lab.calls)
     }
 
     @Test fun hardCounterHasNoTwelfthDispatchOrRefund() {
@@ -454,7 +585,7 @@ class PilotBuildGateTest {
     @get:Rule val folder = TemporaryFolder()
     @Test fun compileTimeGateCannotBeChangedByApproval() {
         val selected = AppSettings()
-        val marker = PilotTicket(File(folder.root, "unused"))
+        val marker = PilotTicket(folder.root)
         val s = PilotSession({ selected }, marker)
         if (!BuildConfig.SEMANTIC_PILOT_TRIAL) {
             assertEquals(PilotStop.DISABLED, s.blocked())

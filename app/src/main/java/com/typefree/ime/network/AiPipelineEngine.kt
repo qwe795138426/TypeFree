@@ -1779,7 +1779,10 @@ class AiPipelineEngine(
 
     /** No slots, styles, compatibility retries or prose cleaning. A valid JSON fragment is
      * not sufficient when the provider marked its response as truncated. */
-    internal suspend fun semanticFinal(settings: AppSettings, user: String): ChatCallOutcome = withContext(Dispatchers.IO) {
+    internal suspend fun semanticFinal(settings: AppSettings, user: String): ChatCallOutcome =
+        semanticFinal(settings, user, openAiTimeoutMs = 9_000L)
+
+    internal suspend fun semanticFinal(settings: AppSettings, user: String, openAiTimeoutMs: Long): ChatCallOutcome = withContext(Dispatchers.IO) {
         val plan = resolveRoutePlanEnsuringLocalService(AiTask.TEXT_TRANSFORM, settings)
         val system = com.typefree.ime.ime.SemanticTurn.systemFor(user)
         val route = plan.text
@@ -1803,7 +1806,7 @@ class AiPipelineEngine(
             callGeminiTextOnlyWithDiagnostics(gemini.copy(temperature = 0f), "$system\n\n$user",
                 maxOutputTokens = 2048, callTimeoutMs = 9000L, strictFinal = true)
         } else callOpenAiChatCompletionWithDiagnostics(cfg.copy(temperature = 0f), system, user,
-            callTimeoutMs = 9000L, strictFinal = true)
+            callTimeoutMs = openAiTimeoutMs, strictFinal = true)
     }
 
     internal suspend fun draftContinuousSpeech(settings: AppSettings, instructions: String): String =
