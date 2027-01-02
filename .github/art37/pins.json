@@ -1,0 +1,77 @@
+{
+  "200": {
+    "artifact": {
+      "created_at": "2027-01-02T01:51:33Z",
+      "digest": "sha256:f7a213bf0deb77f51f16787923bfd94e5890cf728afc780ffb57241c69124212",
+      "expired": false,
+      "expires_at": "2027-01-03T01:51:31Z",
+      "id": 18439071131,
+      "name": "standard-trial-release-unsigned-200-bf44ecc",
+      "size_in_bytes": 41892451,
+      "workflow_run": {
+        "head_branch": "ci/r6-411-release-200-9c44145",
+        "head_repository_id": 1504386601,
+        "head_sha": "5b2b0c6fde4df895eb684fe2b9a6f2a171820a4e",
+        "id": 53230850751,
+        "repository_id": 1504386601
+      }
+    },
+    "validation": "bf44eccb59a61707c0dc967c9535992cf130307e",
+    "tree": "9c44145f45ebb38370e11bc0e15285a99f3b206b",
+    "product": "0e66a39a485f7fd3c77d05cf8d550fbd13f90706",
+    "receipt_sha256": "0a0a695867422063698cb2f8a5c42e39f88bc9dbcb25f058dd992323b7caa109",
+    "apk_bytes": 42635150,
+    "apk_sha256": "150befc1844e4ff01ec6d59d420704f3896b6130004213082b10b7ed5d4b710a",
+    "dex_sha256": "ad004fb2bc166f0606023218061ad4317e57a42bbc61e9a1074e5380a8fa2616"
+  },
+  "201": {
+    "artifact": {
+      "created_at": "2027-01-02T05:01:18Z",
+      "digest": "sha256:9cf941d81ffdd27324b26b97bdf4d3bfe37ddd16bc78205b361ee7342b2a56e6",
+      "expired": false,
+      "expires_at": "2027-01-03T05:01:06Z",
+      "id": 18445779591,
+      "name": "standard-trial-release-unsigned-201-ee29efc",
+      "size_in_bytes": 41893155,
+      "workflow_run": {
+        "head_branch": "ci/r6-411-release-201-48de629",
+        "head_repository_id": 1504386601,
+        "head_sha": "cc6e47dd529ae77928961dfaed95f38c49fc352a",
+        "id": 53250210679,
+        "repository_id": 1504386601
+      }
+    },
+    "validation": "ee29efcbcc072bb1b40b5f34be5c1206fb5aaeba",
+    "tree": "48de629a57cc5a88b097555bfef056986788fc7b",
+    "product": "49a878256115c0f360b1db360e34bde1b832cf5b",
+    "receipt_sha256": "f7276d430a770f3009ea78e18965fc96f95dd40daca506b175addbad20b18b22",
+    "apk_bytes": 42636102,
+    "apk_sha256": "cecd5dc841f39b584d732975b75faab9c4208414a4331802305a1ec7883f8fbf",
+    "dex_sha256": "a992a98c96a586e70e32fb976ba52c92d517d50063c297fb21a1643659ee0728"
+  },
+  "202": {
+    "artifact": {
+      "created_at": "2027-01-02T06:14:08Z",
+      "digest": "sha256:ec790ddab29a80ad276a638970a1f212fbd53edae9774bb121474ec008e5bc1c",
+      "expired": false,
+      "expires_at": "2027-01-03T06:14:05Z",
+      "id": 18450041696,
+      "name": "standard-trial-release-unsigned-202-5a44b1c",
+      "size_in_bytes": 41894180,
+      "workflow_run": {
+        "head_branch": "ci/r6-411-release-202-ae5c422",
+        "head_repository_id": 1504386601,
+        "head_sha": "a2fd1312510d002924b297ce1870567559ce7be0",
+        "id": 53256861065,
+        "repository_id": 1504386601
+      }
+    },
+    "validation": "5a44b1cbaf2cd2f9097fb62ef13edc96ea52653b",
+    "tree": "ae5c42238b635f831001123fe400ba2e04182b5c",
+    "product": "d0b958909090b2d86434c0c54880659d7f1f5952",
+    "receipt_sha256": "e4ff6abb4e047ccca32b67a76f68eb59c11dd5564ab9b7028ec26cf01f8cf274",
+    "apk_bytes": 42637638,
+    "apk_sha256": "dd11fb806e4855cda755f2592c356611492486dce8ce828dfa931d0107797a46",
+    "dex_sha256": "4ea3378bbb80f5141bb1206d4b8e5cb6a4b544d625c6595ad623e215f040b3f6"
+  }
+}
