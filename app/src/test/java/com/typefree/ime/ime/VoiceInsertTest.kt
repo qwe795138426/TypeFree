@@ -174,6 +174,9 @@ class VoiceInsertTest {
         }
     }
 
+    // When A is visible, sharing a two-character span asks for a literal review before B's batch.
+    private val disjoint = "明天出发。"
+
     @Test fun unknownRetiresPreviousSpeechAndCannotUndoThroughItsMarker() = runBlocking {
         val ic = Host("X")
         mic(ic).use { f ->
@@ -182,16 +185,25 @@ class VoiceInsertTest {
             f.say(word)
             val stale = checkNotNull(f.host.peekTopUndoSnapshot())
             assertTrue(stale.verifiedVoiceOnly && f.host.learning)
+            var begins = 0
+            ic.onBegin = { begins++ }
             ic.ignore = true
-            f.say(other) // accepted, no write; A.after still matches exactly
+            f.say(disjoint) // accepted, no write; A.after still matches exactly
             ic.ignore = false
-            assertEquals(other, (f.phase as VoicePhase.Error).recoveryText)
+            ic.onBegin = {}
+            assertEquals(2, f.requests.size)
+            assertEquals(1, begins)
+            assertEquals(listOf(word, disjoint), ic.writes)
+            assertEquals("X" + word, ic.currentText())
+            val warning = f.phase as VoicePhase.Error
+            assertEquals(disjoint, warning.recoveryText)
+            assertTrue(warning.message.contains("勿重复提交"))
             assertFalse(f.host.learning); assertEquals(1, f.host.learnStarts)
             assertSame(manual, f.host.undoSnapshots.single())
             assertNull(f.host.peekTopUndoSnapshot()); assertNull(f.host.stateFlow.value.undoSnapshot)
             f.say("撤销")
             assertTrue(f.phase is VoicePhase.Error)
-            assertEquals("X" + word, ic.currentText()); assertEquals(listOf(word, other), ic.writes)
+            assertEquals("X" + word, ic.currentText()); assertEquals(listOf(word, disjoint), ic.writes)
             assertEquals(2, f.requests.size)
             val fresh = "新的拼图。"
             f.say(fresh)
@@ -201,7 +213,7 @@ class VoiceInsertTest {
             f.voice.undoVerified(stale) // stale tap cannot consume the fresh inverse
             assertEquals("X" + word + fresh, ic.currentText())
             f.voice.undoVerified(current)
-            assertEquals("X" + word, ic.currentText()); assertEquals(listOf(word, other, fresh, ""), ic.writes)
+            assertEquals("X" + word, ic.currentText()); assertEquals(listOf(word, disjoint, fresh, ""), ic.writes)
         }
     }
 
@@ -211,9 +223,16 @@ class VoiceInsertTest {
             mic(ic).use { f ->
                 f.say(word)
                 val marker = f.host.undoSnapshots.single()
-                ic.onBegin = { error("no IPC") }
-                f.say(other)
-                assertTrue((f.phase as VoicePhase.Error).message.contains("未自动写入"))
+                var begins = 0
+                ic.onBegin = { begins++; error("begin failed before commit") }
+                f.say(disjoint)
+                assertEquals(2, f.requests.size)
+                assertEquals(1, begins)
+                assertEquals(listOf(word), ic.writes)
+                assertEquals(word, ic.currentText())
+                val warning = f.phase as VoicePhase.Error
+                assertEquals(disjoint, warning.recoveryText)
+                assertTrue(warning.message.contains("未自动写入"))
                 assertSame(marker, f.host.peekTopUndoSnapshot()); assertSame(marker, f.host.stateFlow.value.undoSnapshot)
                 ic.onBegin = {}
                 if (changed) ic.textBuffer.setCharAt(0, '黄')
