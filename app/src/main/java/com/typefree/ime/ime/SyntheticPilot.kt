@@ -143,7 +143,7 @@ internal class SyntheticPilot(private val port: PilotPort) {
             val empty = p.anchor.isEmpty() && p.text.isEmpty() && p.instruction.isEmpty()
             return when (case.kind) {
                 PilotDeck.Kind.KEEP -> p.state == "withdrawn" && p.op == "keep" && p.scope == "none" && empty
-                PilotDeck.Kind.HALF -> p.state == "ambiguous" && p.op == "clarify" && p.scope == "none" && empty
+                PilotDeck.Kind.HALF -> p.isCanonicalClarification()
                 PilotDeck.Kind.LITERAL -> p.state == "final" && p.op == "dictate" && p.scope == "turn" && empty
                 PilotDeck.Kind.EXACT, PilotDeck.Kind.SECOND -> p.state == "final" && p.op == "replace" &&
                     p.scope == "document" && p.instruction == case.speech && p.anchor == case.old && p.text == case.value
@@ -159,7 +159,7 @@ internal class SyntheticPilot(private val port: PilotPort) {
             val empty = p.anchor.isEmpty() && p.text.isEmpty() && p.instruction.isEmpty()
             return when (p.state) {
                 "withdrawn" -> p.op == "keep" && p.scope == "none" && empty
-                "ambiguous" -> p.op == "clarify" && p.scope == "none" && empty
+                "ambiguous" -> p.isCanonicalClarification()
                 "final", "amended" -> when (p.op) {
                     "dictate" -> p.state == "final" && p.scope == "turn" && empty
                     "select" -> p.scope == "document" && p.anchor.isNotBlank() &&
@@ -267,7 +267,9 @@ internal class SyntheticPilot(private val port: PilotPort) {
                 PilotStop.SERVICE)
             val patch = when (action) {
                 is VoiceResult.Hold -> {
-                    val clarify = first?.op == "clarify" && first?.state == "ambiguous"
+                    val clarify = first?.isCanonicalClarification() == true
+                    if (clarify) guardPilot(action.reason == SemanticTurn.CLARIFICATION_PROMPT &&
+                        action.draft.isEmpty() && action.choices.isEmpty(), PilotStop.SERVICE)
                     val expected = case.kind == PilotDeck.Kind.KEEP && !clarify || case.kind == PilotDeck.Kind.HALF && clarify
                     row = row.copy(decision = if (clarify) "提示补充" else "保持", readback = field == initial,
                         clientOk = expected && row.cards.isEmpty() && field == initial)

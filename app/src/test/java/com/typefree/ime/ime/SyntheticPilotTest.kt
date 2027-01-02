@@ -285,6 +285,80 @@ class SyntheticPilotTest {
         assertEquals(0, lab.calls); assertTrue(lab.store.recent().isEmpty())
     }
 
+    @Test fun halfWireRejectsNonEmptyClarificationPayloadAndDoesNotContinue() = runBlocking {
+        // Controlled hypotheticals only; the real service payload is not known.
+        val canonical = answer("clarify", "none", state = "ambiguous")
+        for ((tag, malformed) in listOf(
+            "question-in-text" to answer("clarify", "none", value = "要改哪一处？", state = "ambiguous"),
+            "anchor" to answer("clarify", "none", old = "甲组", state = "ambiguous"),
+            "instruction" to answer("clarify", "none", cue = "改成什么？", state = "ambiguous"),
+            "whitespace" to answer("clarify", "none", value = " ", state = "ambiguous"),
+            "wrong-scope" to answer("clarify", "document", state = "ambiguous"),
+            "wrong-state" to answer("clarify", "none"),
+            "extra" to canonical.replaceFirst("{", "{\"question\":\"要改哪一处？\","),
+            "duplicate" to canonical.replaceFirst("{", "{\"text\":\"\","),
+            "non-string" to canonical.replace("\"text\":\"\"", "\"text\":null")
+        )) {
+            val lab = Lab()
+            val deck = PilotDeck.cases()
+            lab.respond = { data -> body(if (data["speech"].asString == deck.single { it.id == "H" }.speech)
+                malformed else normal(data)) }
+            val result = lab.run()
+            assertEquals(tag, PilotStop.PROTOCOL, result.stop)
+            assertEquals(tag, listOf("D1", "D2", "D3", "R", "K1", "H"), result.rows.map { it.id })
+            assertEquals(tag, 6, lab.calls)
+            val half = result.rows.last()
+            assertEquals(tag, 1, half.calls); assertEquals(tag, 0, half.writes)
+            assertTrue(tag, half.cards.isEmpty()); assertFalse(tag, half.clientOk); assertFalse(tag, half.modelOk)
+            assertEquals(tag, listOf("口述"), half.outbound)
+            assertTrue(tag, lab.wireKeys.all { it == setOf("model", "messages", "stream") })
+            if (tag in setOf("question-in-text", "anchor", "instruction", "whitespace")) {
+                assertEquals(tag, "ambiguous/clarify/none", half.first)
+                assertEquals(tag, "空载荷×", half.checks)
+                assertEquals(tag, "协议值不合法，未执行", half.decision)
+                assertTrue(tag, half.readback)
+            }
+            // The ordinary IME must also distinguish a broken response from a local question.
+            val c = deck.single { it.id == "H" }
+            val turn = UnifiedSpeech().semanticTurn(c.speech, VoiceDocument(c.doc, start = 0), true, { true }) {
+                fail("invalid clarification must not show an approval card"); -1
+            }
+            var keyboardCalls = 0
+            val hold = turn.resolve { keyboardCalls++; malformed } as VoiceResult.Hold
+            assertEquals(tag, 1, keyboardCalls)
+            assertEquals(tag, "未取得可核对的结果，未写入；以下是识别原文", hold.reason)
+            assertEquals(tag, c.speech, hold.draft); assertTrue(tag, hold.choices.isEmpty())
+            println("H_NEGATIVE synthetic=$tag stop=${result.stop} requests=${result.requests} Hwrites=${half.writes} Hcards=${half.cards.size}")
+        }
+    }
+
+    @Test fun halfCanonicalUsesLocalQuestionAndDoesNotPromptTheModelAgain() = runBlocking {
+        val c = PilotDeck.cases().single { it.id == "H" }
+        val doc = VoiceDocument(c.doc, start = 0)
+        val turn = UnifiedSpeech().semanticTurn(c.speech, doc, true, { true }) { fail("no user confirmation card"); -1 }
+        val response = answer("clarify", "none", state = "ambiguous")
+        var calls = 0
+        val action = turn.resolve { input ->
+            calls++
+            assertEquals(setOf("speech", "available"), JsonParser.parseString(input).asJsonObject.keySet())
+            response
+        }
+        val hold = action as VoiceResult.Hold
+        assertEquals(1, calls); assertTrue(hold.choices.isEmpty()); assertEquals("", hold.draft)
+        assertEquals("请说清要改哪一处，或希望改成什么。原文未改", hold.reason)
+        val prompt = SemanticTurn.systemFor("""{"speech":"synthetic","available":[]}""")
+        assertTrue(prompt.contains(response))
+        assertTrue(prompt.contains("不要把询问、原话或猜测填进任何载荷字段"))
+        val lab = Lab()
+        val report = lab.run()
+        assertNull(report.stop); assertEquals(11, report.requests)
+        val h = report.rows.single { it.id == "H" }
+        assertTrue(h.modelOk && h.clientOk && h.readback); assertEquals("提示补充", h.decision)
+        assertEquals("空载荷✓", h.checks); assertEquals(0, h.writes); assertTrue(h.cards.isEmpty()); assertEquals(1, h.calls)
+        assertTrue(lab.wireKeys.all { it == setOf("model", "messages", "stream") })
+        println("H_CANONICAL one request, local question, zero writes/cards; 10 cases/11 requests")
+    }
+
     @Test fun safeNeedRefusalKeepsFailureAndContinuesOnlyFreshFixedCases() = runBlocking {
         val lab = Lab()
         val d3 = PilotDeck.cases().single { it.id == "D3" }
