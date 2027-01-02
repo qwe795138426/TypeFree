@@ -1582,7 +1582,7 @@ class VoiceController(
                             return recover("选区未改动，可复制口述或说出修改要求", finalOutput)
                         }
                         if (!checkBinding(owner)) return
-                        commitPipelineOutput(finalOutput, liveSelection, displayLatencyMs, verifiedVoice = unified)
+                        commitResolvedOutput(finalOutput, liveSelection, displayLatencyMs, resolvedIntent)
                     }
                     if (!updated) {
                         if (unified) return recover("请核对输入框，口述已保留", finalOutput)
@@ -2009,6 +2009,16 @@ class VoiceController(
                 liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "")
         }
     }
+
+    // Keep the Boolean conversion out of the large suspend method (see proguard-rules.pro).
+    private fun commitResolvedOutput(
+        finalText: String,
+        overwrittenSelection: String,
+        latencyMs: Long,
+        resolvedIntent: VoiceIntentMode
+    ): Boolean = commitPipelineOutput(
+        finalText, overwrittenSelection, latencyMs, verifiedVoice = resolvedIntent == VoiceIntentMode.DICTATE
+    )
 
     fun commitPipelineOutput(
         finalText: String,

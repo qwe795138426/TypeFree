@@ -52,6 +52,12 @@
 # Keep only this file facade out of R8 transformations.
 -keep class com.typefree.ime.ime.BuiltInQwertyKeyboardKt { *; }
 
+# vc201: R8 8.10.24 wrote the Boolean to v87 instead of v343 in the voice coroutine.
+# Preserve this call boundary and its enum argument; do not inline the conversion.
+-keepclassmembers class com.typefree.ime.ime.VoiceController {
+    private boolean commitResolvedOutput(java.lang.String, java.lang.String, long, com.typefree.ime.data.VoiceIntentMode);
+}
+
 # Keep cross-process AIDL interfaces and Parcelables for :local_ai service
 -keep class com.typefree.ime.localai.AsrParams { *; }
 -keep class com.typefree.ime.localai.GenRequest { *; }
