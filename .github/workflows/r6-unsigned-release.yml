@@ -1,0 +1,280 @@
+name: Personal Standard Release (unsigned verification)
+
+on:
+  push:
+    branches: [ci/r6-411-release-202-ae5c422]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    if: >-
+      github.repository == 'qwe795138426/TypeFree' && github.repository_id == '1504386601' &&
+      github.repository_owner == 'qwe795138426' && !github.event.repository.private &&
+      github.ref == 'refs/heads/ci/r6-411-release-202-ae5c422' &&
+      github.event.created && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      SOURCE: d0b958909090b2d86434c0c54880659d7f1f5952
+      PRODUCT: 5a44b1cbaf2cd2f9097fb62ef13edc96ea52653b
+      TREE: ae5c42238b635f831001123fe400ba2e04182b5c
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check exact source and public build inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$PRODUCT"
+          test "$(git rev-parse HEAD^{tree})" = "$TREE"
+          test "$(git rev-parse HEAD^)" = "$SOURCE"
+          test "$(git rev-parse HEAD^^{tree})" = '7eef7ac5fd1b9657e5b64176ccd98389fc4bd243'
+          test "$(git diff --name-only HEAD^ HEAD)" = gradle.properties
+          grep -Fx 'TYPEFREE_VERSION_CODE=202' gradle.properties
+          test -z "$(git status --porcelain)"
+          test ! -e local_private && test ! -e keystore.properties
+          test -z "$(git ls-files '*.jks' '*.keystore' 'app/src/xiaohe/assets/**' '*/flypy_dict.tsv' '*/flypy_dz.tsv')"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Prepare Android and public native dependencies
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$sdk" --licenses >/dev/null || true
+          "$sdk" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          bash rime/src/main/cpp/fetch_librime_deps.sh
+          bash scripts/fetch_offline_deps.sh
+      - name: Check default-off admission without enabling the trial
+        run: |
+          set -euo pipefail
+          ./gradlew --no-daemon --max-workers=2 --stacktrace -PusePrivateDict=false \
+            :app:testStandardDebugUnitTest --tests com.typefree.ime.ime.PilotBuildGateTest \
+            --tests 'com.typefree.ime.ime.SemanticVoiceTest.chat*' --tests 'com.typefree.ime.ime.SemanticVoiceTest.scope*' \
+            --tests 'com.typefree.ime.ime.SemanticVoiceTest.wrongPreviousCannotExpandLastSentence'
+          cfg=app/build/generated/source/buildConfig/standard/debug/com/typefree/ime/BuildConfig.java
+          grep -EH '^[[:space:]]*public static final boolean SEMANTIC_PILOT_TRIAL = false;' "$cfg"
+          grep -EH '^[[:space:]]*public static final boolean USE_PRIVATE_DICT = false;' "$cfg"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os, shutil
+          import xml.etree.ElementTree as ET
+          cls = 'com.typefree.ime.ime.PilotBuildGateTest'
+          src = Path('app/build/test-results/testStandardDebugUnitTest') / ('TEST-' + cls + '.xml')
+          suite = ET.parse(src).getroot()
+          tests = suite.findall('testcase')
+          if (len(tests) != 1 or tests[0].attrib['classname'] != cls or len(tests[0]) or
+              any(int(suite.attrib[k]) for k in ('skipped','errors','failures')) or
+              'VARIANT trial=false blocked=DISABLED' not in (suite.findtext('system-out') or '')):
+              raise SystemExit('Default-off admission was not proven')
+          if tests[0].attrib['name'] != 'compileTimeGateCannotBeChangedByApproval':
+              raise SystemExit('Wrong default-off build gate')
+          voice = 'com.typefree.ime.ime.SemanticVoiceTest'
+          report = src.with_name('TEST-' + voice + '.xml')
+          s = ET.parse(report).getroot()
+          checks = s.findall('testcase')
+          required = {'chatBoundedPriorCanBeRewrittenOnlyAfterExplicitSourceAndApplyApproval',
+              'chatMixedFinalPunctuationUsesOnlyLocallyProvedSpokenChange',
+              'chatResponseFailureAndUnverifiedCommitAreDifferentAndNeverRetry',
+              'chatSingleVisiblePunctuationMatchStillRequiresConfirmationInBoundedEditor',
+              'chatUnreadableEditorKeepsLocalSpeechAndDoesNotCallModel',
+              'scopeContinuousDictationGrantsOnlyNamedSentenceParagraphOrVerifiedTurn',
+              'scopeMultiSentenceTurnRejectsWiderModelProposalBeforeAnySendCard',
+              'scopeNarrowConversionCannotReplaceAnOperandInTheNeighbour',
+              'scopeParagraphCannotSwallowANarrowerOrWithdrawnRequest',
+              'scopeReportedCommandsAndMixedFinalStayInTheirOwnTurns',
+              'scopeUnresolvedOrStalePartialPriorDoesNotGrantMaterialOrWrite',
+              'scopeUnverifiedBreadthIsNeverOfferedEvenInFullWindows',
+              'wrongPreviousCannotExpandLastSentence'}
+          if (s.attrib['name'] != voice or len(checks) != 13 or int(s.attrib['tests']) != 13 or
+              {t.attrib['name'] for t in checks} != required or any(len(t) or t.attrib['classname'] != voice for t in checks) or
+              any(int(s.attrib[k]) for k in ('skipped','errors','failures'))):
+              raise SystemExit('Default-off chat/scope coverage missing or failed')
+          dst = Path(os.environ['RUNNER_TEMP']) / 'default-off'
+          dst.mkdir()
+          shutil.copyfile(src, dst / src.name)
+          shutil.copyfile(report, dst / report.name)
+          print('PASS default-off admission and 13 named production cases')
+          PY
+      - name: Run core and Standard JVM tests and build unsigned Standard Release with R8
+        run: |
+          set -euo pipefail
+          cat > "$RUNNER_TEMP/unsigned.gradle" <<'GRADLE'
+          gradle.beforeProject { p ->
+              if (p.path == ':app') {
+                  p.pluginManager.withPlugin('com.android.application') {
+                      p.extensions.getByName('androidComponents').finalizeDsl({ dsl ->
+                          def release = dsl.buildTypes.getByName('release')
+                          assert release.minifyEnabled && release.shrinkResources
+                          release.signingConfig = null
+                      } as org.gradle.api.Action)
+                  }
+              }
+          }
+          GRADLE
+          ./gradlew --no-daemon --max-workers=2 --stacktrace -I "$RUNNER_TEMP/unsigned.gradle" \
+            -PusePrivateDict=false -PtypefreeSemanticPilotTrial=true \
+            :core:test :app:testStandardDebugUnitTest :app:assembleStandardRelease
+          test -s app/build/outputs/mapping/standardRelease/mapping.txt
+          compgen -G 'core/build/test-results/test/TEST-*.xml' > /dev/null
+          compgen -G 'app/build/test-results/testStandardDebugUnitTest/TEST-*.xml' > /dev/null
+          for build in debug release; do
+            cfg="app/build/generated/source/buildConfig/standard/$build/com/typefree/ime/BuildConfig.java"
+            grep -EH '^[[:space:]]*public static final boolean SEMANTIC_PILOT_TRIAL = true;' "$cfg"
+            grep -EH '^[[:space:]]*public static final boolean USE_PRIVATE_DICT = false;' "$cfg"
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          for name, count in {'SyntheticPilotTest':43,'PilotBuildGateTest':1,'SemanticVoiceTest':53,'CandidateLaneLayoutTest':2,
+                              'VoiceNoticeTest':52,'VoiceRecoveryTest':12,'CloudPinyinTest':4,
+                              'ScelDictionaryTest':2,'T9NumberHintsTest':5}.items():
+              if name == 'ScelDictionaryTest':
+                  root, prefix = 'core/build/test-results/test', 'com.typefree.core.ime.importer.'
+              else:
+                  root, prefix = 'app/build/test-results/testStandardDebugUnitTest', 'com.typefree.ime.ime.'
+              if name == 'CandidateLaneLayoutTest':
+                  prefix += 'candidates.'
+              cls = prefix + name
+              suite = ET.parse(Path(root) / ('TEST-' + cls + '.xml')).getroot()
+              tests = suite.findall('testcase')
+              if (len(tests) != count or len({t.attrib['name'] for t in tests}) != count or
+                  any(t.attrib['classname'] != cls or len(t) for t in tests) or
+                  any(int(suite.attrib[k]) for k in ('skipped','errors','failures'))):
+                  raise SystemExit('Missing, skipped or failed test: ' + cls)
+              if name == 'SyntheticPilotTest' and not {'accountRebindInvalidatesConfirmedDraftBeforeAnyDispatch',
+                  'concurrentDraftAndDuplicateClickCannotStartWhileCancellationDrains',
+                  'reconstructedProcessCannotResumeClaimedBatchAndFreshOneNeedsOwnConfirmation'}.issubset({t.attrib['name'] for t in tests}):
+                  raise SystemExit('New batch admission coverage missing')
+              if name == 'SyntheticPilotTest' and not {'halfCanonicalUsesLocalQuestionAndDoesNotPromptTheModelAgain',
+                  'halfWireRejectsNonEmptyClarificationPayloadAndDoesNotContinue'}.issubset({t.attrib['name'] for t in tests}):
+                  raise SystemExit('H clarification coverage missing')
+              if name == 'PilotBuildGateTest' and 'VARIANT trial=true blocked=null' not in (suite.findtext('system-out') or ''):
+                  raise SystemExit('Trial admission variant not proven')
+              if name == 'SemanticVoiceTest' and not {'chatBoundedPriorCanBeRewrittenOnlyAfterExplicitSourceAndApplyApproval',
+                  'chatMixedFinalPunctuationUsesOnlyLocallyProvedSpokenChange',
+                  'chatResponseFailureAndUnverifiedCommitAreDifferentAndNeverRetry',
+                  'chatSingleVisiblePunctuationMatchStillRequiresConfirmationInBoundedEditor',
+                  'chatUnreadableEditorKeepsLocalSpeechAndDoesNotCallModel',
+                  'scopeContinuousDictationGrantsOnlyNamedSentenceParagraphOrVerifiedTurn',
+                  'scopeMultiSentenceTurnRejectsWiderModelProposalBeforeAnySendCard',
+                  'scopeNarrowConversionCannotReplaceAnOperandInTheNeighbour',
+                  'scopeParagraphCannotSwallowANarrowerOrWithdrawnRequest',
+                  'scopeReportedCommandsAndMixedFinalStayInTheirOwnTurns',
+                  'scopeUnresolvedOrStalePartialPriorDoesNotGrantMaterialOrWrite',
+                  'scopeUnverifiedBreadthIsNeverOfferedEvenInFullWindows',
+                  'wrongPreviousCannotExpandLastSentence',
+                  'implicitFollowUpCannotFetchEveryLineOfGeneratedNotice',
+                  'noGrantOrNonUniqueQuoteNeverSendsMaterial'}.issubset({t.attrib['name'] for t in tests}):
+                  raise SystemExit('Production chat, scope or wrong-write regression missing')
+              print('PASS', cls, count)
+          # Compare stable identities and skip state only, never timestamps or report text.
+          import hashlib, json
+          rows = []
+          for root, expected in [('core/build/test-results/test', 38), ('app/build/test-results/testStandardDebugUnitTest', 100)]:
+              files = list(Path(root).glob('TEST-*.xml'))
+              if len(files) != expected:
+                  raise SystemExit('Unexpected suite count: ' + root)
+              for path in files:
+                  suite = ET.parse(path).getroot()
+                  tests = suite.findall('testcase')
+                  if (path.name != 'TEST-' + suite.attrib['name'] + '.xml' or int(suite.attrib['tests']) != len(tests) or
+                      int(suite.attrib['errors']) or int(suite.attrib['failures']) or
+                      int(suite.attrib['skipped']) != sum(t.find('skipped') is not None for t in tests)):
+                      raise SystemExit('Inconsistent JVM report: ' + path.name)
+                  for t in tests:
+                      if t.attrib['classname'] != suite.attrib['name'] or any(child.tag != 'skipped' for child in t):
+                          raise SystemExit('Invalid or failing test: ' + path.name)
+                      rows.append([t.attrib['classname'], t.attrib['name'], t.find('skipped') is not None])
+          digest = hashlib.sha256(json.dumps(sorted(rows), ensure_ascii=True, separators=(',',':')).encode()).hexdigest()
+          if digest != '82c5a62230ac310d37c626a641d39f7a515a6ebd8930f575d35852407ebaac54':
+              raise SystemExit('JVM case roster or skip status differs from reviewed source')
+          print('PASS 1112 JVM cases, 1105 passed, 7 known skips', digest)
+          PY
+      - name: Verify unsigned APK contents and bind product identity
+        run: |
+          set -euo pipefail
+          outputs=(app/build/outputs/apk/standard/release/*.apk)
+          test "${#outputs[@]}" = 1 && test -s "${outputs[0]}"
+          [[ ${outputs[0]} == *-unsigned.apk ]]
+          mkdir evidence
+          apk=evidence/TypeFree-standard-release-unsigned.apk
+          cp "${outputs[0]}" "$apk"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          test -x "$tools/apksigner"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          # Fail if R8 removes the protected boundary. ART construction is a separate offline gate.
+          "$tools/dexdump" -d "$apk" | grep -F 'invoke-' | grep -F '.commitResolvedOutput:(Ljava/lang/String;Ljava/lang/String;JLcom/typefree/ime/data/VoiceIntentMode;)Z' > "$RUNNER_TEMP/voice-boundary"
+          test -s "$RUNNER_TEMP/voice-boundary"
+          if "$tools/apksigner" verify "$apk"; then echo 'Unexpected signed APK'; exit 1; fi
+          "$tools/aapt2" dump badging "$apk" > "$RUNNER_TEMP/badging"
+          grep -F "package: name='com.typefree.ime' versionCode='202' versionName='4.1.1'" "$RUNNER_TEMP/badging"
+          if grep -q '^application-debuggable' "$RUNNER_TEMP/badging"; then exit 1; fi
+          python3 - "$apk" <<'PY'
+          import sys, zipfile, re
+          with zipfile.ZipFile(sys.argv[1]) as z:
+              names = z.namelist()
+              if {p.split('/')[1] for p in names if p.startswith('lib/') and p.endswith('.so')} != {'arm64-v8a'}:
+                  raise SystemExit('Not exclusively ARM64')
+              if not any(b'DeepSeek synthetic test' in z.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)):
+                  raise SystemExit('No trial entry marker after R8')
+              for marker in (b'synthetic-batches-v1', b'synthetic-semantic-10-v1.used', b'synthetic-semantic-10-196.used'):
+                  if not any(marker in z.read(n) for n in names if re.fullmatch(r'classes\d*\.dex', n)):
+                      raise SystemExit('Missing batch ledger or legacy compatibility marker')
+              import hashlib, os, struct
+              if re.findall(rb'revision: "([a-f0-9]{40})"', z.read('META-INF/version-control-info.textproto')) != [os.environ['PRODUCT'].encode()]:
+                  raise SystemExit('APK VCS does not match validation commit')
+              rime = sorted(n for n in names if n.startswith('assets/rime/'))
+              digest = hashlib.sha256(b''.join(n.encode() + b'\0' + hashlib.sha256(z.read(n)).digest() for n in rime)).hexdigest()
+              if len(rime) != 46 or digest != '26b31fdebe4ce3a47d3cad4cc9d13e7aa8c86c1788db953b770a9cf39ef7561a':
+                  raise SystemExit('Rime assets differ from 200')
+              libs = [n for n in names if n.startswith('lib/') and n.endswith('.so')]
+              if len(set(names)) != len(names) or len(libs) != 7:
+                  raise SystemExit('Duplicate member or missing native library')
+              for lib in libs:
+                  data = z.read(lib)
+                  if data[:6] != b'\x7fELF\x02\x01' or struct.unpack_from('<HH', data, 16) != (3, 183):
+                      raise SystemExit('Not an AArch64 shared object')
+                  offset = struct.unpack_from('<Q', data, 32)[0]
+                  size, count = struct.unpack_from('<HH', data, 54)
+                  headers = (struct.unpack_from('<II6Q', data, offset+i*size) for i in range(count))
+                  loads = [h for h in headers if h[0] == 1]
+                  if not loads or any(h[7] != 16384 or (h[2]-h[3]) % 16384 for h in loads):
+                      raise SystemExit('ELF PT_LOAD not aligned to 16 KiB: ' + lib)
+              print('PASS 7 AArch64 ELF, 16 KiB PT_LOAD, 46 Rime assets, APK VCS')
+          PY
+          unzip -tq "$apk"
+          unzip -Z1 "$apk" > "$RUNNER_TEMP/entries"
+          for lib in rime rime_jni typefree_slm_jni; do
+            grep -Fx "lib/arm64-v8a/lib${lib}.so" "$RUNNER_TEMP/entries"
+          done
+          grep -Fx 'assets/rime/typefree-zh-hans-lt.gram' "$RUNNER_TEMP/entries"
+          if grep -Ei '(^|/)(flypy_.*|flypy\..*|flypydz\..*)$|^META-INF/.*\.(RSA|EC|DSA|SF)$' "$RUNNER_TEMP/entries"; then exit 1; fi
+          if LC_ALL=C grep -aFq 'APK Sig Block 42' "$apk"; then exit 1; fi
+          git diff --exit-code --quiet HEAD --
+          cd evidence
+          sha256sum *.apk > SHA256SUMS
+          printf 'product=%s\ntree=%s\nworkflow=%s\nrun=%s/%s\nvariant=standardRelease\nprivateDict=false\nsigned=false\n' \
+            "$PRODUCT" "$TREE" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > receipt.txt
+          printf 'source=%s\ntrial=true\nstandardDebugFlag=true\nstandardReleaseFlag=true\npilotTests=43\nnewBatchTests=3\nhClarificationTests=2\nbuildGateTests=1\ndefaultOffGateTests=1\ndefaultOffVoiceTests=13\nsemanticVoiceTests=53\nproductionNamedTests=15\njvmTests=1112\njvmSkips=7\nversionCode=202\nversionName=4.1.1\nabi=arm64-v8a\nzipalign16KiB=true\nelf16KiB=true\nrimeMatches200=true\napkVcsVerified=true\ncandidateLaneTests=2\ntrialDexMarker=true\nbatchLedgerDexMarkers=true\n' "$SOURCE" >> receipt.txt
+          stat -c 'bytes=%s' *.apk >> receipt.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standard-trial-release-unsigned-202-5a44b1c
+          path: evidence/
+          if-no-files-found: error
+          retention-days: 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standard-trial-test-reports-202-5a44b1c
+          path: |
+            ${{ runner.temp }}/default-off/*.xml
+            core/build/test-results/test/TEST-*.xml
+            app/build/test-results/testStandardDebugUnitTest/TEST-*.xml
+          if-no-files-found: error
+          retention-days: 1
