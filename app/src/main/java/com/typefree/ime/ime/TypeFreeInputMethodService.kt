@@ -99,6 +99,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     private val undoStack = ArrayDeque<UndoSnapshot>()
+    private val voiceUndoFence = VoiceUndoFence()
     private var androidCommitExecutor: AndroidCommitExecutor? = null
     private val aiInlineBatchConnection: AiInlineBufferBatchConnection by lazy {
         AiInlineBufferBatchConnection(
@@ -1394,10 +1395,11 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
         }
     }
 
-    override fun peekTopUndoSnapshot(): UndoSnapshot? = undoStack.firstOrNull()
+    override fun peekTopUndoSnapshot(): UndoSnapshot? = voiceUndoFence.top(undoStack)
+    override fun retireVoiceUndo() = voiceUndoFence.retire(undoStack)
 
     override fun replaceTopUndoInsertedLength(prevInsertedLength: Int, newInsertedLength: Int) {
-        val top = undoStack.firstOrNull() ?: return
+        val top = peekTopUndoSnapshot() ?: return
         if (top.insertedTextLength == prevInsertedLength) {
             undoStack.removeFirst()
             val updated = top.copy(insertedTextLength = newInsertedLength)
@@ -1439,7 +1441,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
             pushUndoSnapshot(undo)
             _imeState.update {
                 it.copy(
-                    undoSnapshot = undoStack.firstOrNull(),
+                    undoSnapshot = peekTopUndoSnapshot(),
                     rawSelectedText = "",
                     ignoreSelectionForThisTurn = false
                 )
@@ -1517,7 +1519,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
             pushUndoSnapshot(undo)
             _imeState.update {
                 it.copy(
-                    undoSnapshot = undoStack.firstOrNull(),
+                    undoSnapshot = peekTopUndoSnapshot(),
                     rawSelectedText = "",
                     ignoreSelectionForThisTurn = false
                 )
@@ -1685,6 +1687,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     override fun recordManualEditTouch() {
+        voiceController.retireVoiceInsert()
         val baseline = lastDictatedFullText ?: return
         if (baseline.isBlank()) return
         if (System.currentTimeMillis() - lastDictatedAtMs <= ImeLogic.AUTO_LEARN_WINDOW_MS) {
@@ -1741,16 +1744,21 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
     }
 
     fun performUndo() {
+        voiceController.retireVoiceInsert()
         if (_imeState.value.isFlypyComposing && typingController.clearComposing()) {
             performKeyFeedback(strong = false)
             showQuickActionToast("已清码")
             return
         }
 
+        if (undoStack.isNotEmpty() && peekTopUndoSnapshot() == null) {
+            showQuickActionToast("上次写入未核对，未撤销")
+            return
+        }
         val snapshot = undoStack.removeFirstOrNull() ?: _imeState.value.undoSnapshot
         if (snapshot?.verifiedVoiceOnly == true) {
             voiceController.undoVerified(snapshot)
-            _imeState.update { it.copy(undoSnapshot = undoStack.firstOrNull()) }
+            _imeState.update { it.copy(undoSnapshot = peekTopUndoSnapshot()) }
             return
         }
         if (snapshot == null) {
@@ -1796,7 +1804,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
         val qwertyToastText = if (snapshot.isClearAllSnapshot) "↶ 已恢复清空内容" else "↶ 已撤回上屏"
         _imeState.update {
             it.copy(
-                undoSnapshot = undoStack.firstOrNull(),
+                undoSnapshot = peekTopUndoSnapshot(),
                 voicePhase = if (it.tabMode == KeyboardTabMode.VOICE) {
                     VoicePhase.SuccessToast(preview = voiceToastText, latencyMs = 0L)
                 } else {
@@ -1867,7 +1875,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
         ic.endBatchEdit()
         syncCurrentEditorText()
 
-        _imeState.update { it.copy(undoSnapshot = undoStack.firstOrNull()) }
+        _imeState.update { it.copy(undoSnapshot = peekTopUndoSnapshot()) }
         showQuickActionToast("已清空输入框（下滑回退键可恢复）")
     }
 
@@ -3075,7 +3083,7 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
             pushUndoSnapshot(undo)
             _imeState.update {
                 it.copy(
-                    undoSnapshot = undoStack.firstOrNull(),
+                    undoSnapshot = peekTopUndoSnapshot(),
                     rawSelectedText = "",
                     ignoreSelectionForThisTurn = false
                 )
@@ -3095,8 +3103,8 @@ class TypeFreeInputMethodService : ComposeInputMethodService(), ImeHostCallbacks
         if (_imeState.value.isAiInlineInputActive) {
             return
         }
-        undoStack.removeFirstOrNull()
-        _imeState.update { it.copy(undoSnapshot = undoStack.firstOrNull()) }
+        if (peekTopUndoSnapshot() != null) undoStack.removeFirstOrNull()
+        _imeState.update { it.copy(undoSnapshot = peekTopUndoSnapshot()) }
         syncCurrentEditorText()
     }
 

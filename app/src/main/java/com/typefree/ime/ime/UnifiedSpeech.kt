@@ -56,7 +56,8 @@ internal class UnifiedSpeech {
     }
 
     fun undoFor(doc: VoiceDocument?) = undo?.takeIf { it.before == doc }
-    fun forget() { undo = null; undoSelection = null; speech = null; lastTurnStart = null; cancelChoice() }
+    fun forgetMaterial() { speech = null; lastTurnStart = null; cancelChoice() }
+    fun forget() { undo = null; undoSelection = null; forgetMaterial() }
 
     /** Only explicit controls with local state and attributed dictation bypass semantics. */
     fun localControl(raw: String): Boolean {

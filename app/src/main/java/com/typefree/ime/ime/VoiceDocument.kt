@@ -19,7 +19,10 @@ internal data class VoiceDocument(
         private fun window(text: String, offset: Int, a: Int, b: Int, full: Boolean) =
             VoiceDocument(text, offset, minOf(a, b), maxOf(a, b), full).takeIf { it.valid() }
 
-        fun read(ic: InputConnection): VoiceDocument? {
+        fun read(ic: InputConnection) = read(ic) { true }
+
+        fun read(ic: InputConnection, current: () -> Boolean): VoiceDocument? {
+            if (!current()) return null
             val extracted = runCatching {
                 val e = ic.getExtractedText(ExtractedTextRequest().apply { hintMaxChars = LIMIT }, 0)
                 if (e?.text == null || e.partialStartOffset != -1) null else {
@@ -28,7 +31,9 @@ internal data class VoiceDocument(
                         e.startOffset == 0 && value.length < LIMIT)
                 }
             }.getOrNull()
+            if (!current()) return null
             val selected = runCatching { ic.getSelectedText(0)?.toString() }.getOrNull()
+            if (!current()) return null
             val surrounding = if (Build.VERSION.SDK_INT >= 31 && (extracted == null || extracted.selected || !selected.isNullOrEmpty())) runCatching {
                 val w = ic.getSurroundingText(LIMIT / 2, LIMIT / 2, 0) ?: return@runCatching null
                 window(w.text.toString(), w.offset, w.selectionStart, w.selectionEnd, false)
@@ -42,7 +47,9 @@ internal data class VoiceDocument(
                 if (doc.selected && selected == null) {
                     // A stale, still-highlighted snapshot may actually be a caret now. Check
                     // the adjacent characters where supported; null is not an empty boundary.
+                    if (!current()) return null
                     val left = runCatching { ic.getTextBeforeCursor(1, 0)?.toString() }.getOrNull()
+                    if (!current()) return null
                     val right = runCatching { ic.getTextAfterCursor(1, 0)?.toString() }.getOrNull()
                     if (left != null && (doc.start > 0 || doc.offset == 0) && left != doc.text.take(doc.start).takeLast(1)) return null
                     if (right != null && (doc.end < doc.text.length || doc.complete) && right != doc.text.drop(doc.end).take(1)) return null
@@ -130,7 +137,7 @@ internal class VoiceEditor(
 
     companion object {
         fun android(ic: InputConnection, selectionEnd: () -> Int? = { null }, bound: () -> Boolean) = VoiceEditor(
-            { if (bound()) VoiceDocument.read(ic) else null }, bound, ic::setSelection,
+            { VoiceDocument.read(ic, bound) }, bound, ic::setSelection,
             { ic.commitText(it, 1) }, { work -> ic.tryBatch { work() } },
             { value -> value.isNotEmpty() && ic.getSelectedText(0).isNullOrEmpty() &&
                 ic.getTextBeforeCursor(value.length, 0)?.toString() == value }, selectionEnd

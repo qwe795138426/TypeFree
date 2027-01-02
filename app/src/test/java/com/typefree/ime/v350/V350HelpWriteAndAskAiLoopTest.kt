@@ -24,6 +24,7 @@ import com.typefree.ime.ime.ImeUiState
 import com.typefree.ime.ime.KeyboardTabMode
 import com.typefree.ime.ime.TypingController
 import com.typefree.ime.ime.UndoSnapshot
+import com.typefree.ime.ime.VoiceUndoFence
 import com.typefree.ime.ime.VoiceController
 import com.typefree.ime.ime.StreamingComposer
 import com.typefree.ime.ime.InputConnectionEditorBridge
@@ -229,11 +230,18 @@ class V350HelpWriteAndAskAiLoopTest {
         override fun pushUndoSnapshot(snapshot: UndoSnapshot?) {
             if (snapshot != null) undoSnapshots.add(snapshot)
         }
-        override fun peekTopUndoSnapshot(): UndoSnapshot? = undoSnapshots.lastOrNull()
+        private val voiceUndoFence = VoiceUndoFence()
+        override fun peekTopUndoSnapshot() = voiceUndoFence.top(undoSnapshots.asReversed())
+        override fun retireVoiceUndo() = voiceUndoFence.retire(undoSnapshots.asReversed())
         override fun recordManualEditTouch() {}
         override fun tryAutoLearnFromRecentEdit() {}
-        override fun onDictationCommittedForAutoLearn(fullBufferAfterCommit: String) {}
-        override fun clearAutoLearnBaseline() {}
+        var learnStarts = 0
+        var learning = false
+        override fun onDictationCommittedForAutoLearn(fullBufferAfterCommit: String) {
+            learnStarts++
+            learning = true
+        }
+        override fun clearAutoLearnBaseline() { learning = false }
         override fun readSelectedTextSafely(): String = mockConnection?.getSelectedText(0)?.toString().orEmpty()
         override fun readSurroundingBeforeCursor(maxChars: Int): String = mockConnection?.getTextBeforeCursor(maxChars, 0)?.toString().orEmpty()
         override fun readFullEditorTextSafely(): String = mockConnection?.currentText().orEmpty()

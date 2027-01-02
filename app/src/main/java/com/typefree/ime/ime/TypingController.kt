@@ -108,6 +108,7 @@ interface ImeHostCallbacks {
 
     fun pushUndoSnapshot(snapshot: UndoSnapshot?)
     fun peekTopUndoSnapshot(): UndoSnapshot?
+    fun retireVoiceUndo() {}
     fun replaceTopUndoInsertedLength(prevInsertedLength: Int, newInsertedLength: Int) {}
     fun recordManualEditTouch()
     fun tryAutoLearnFromRecentEdit()

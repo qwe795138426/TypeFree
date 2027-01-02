@@ -40,7 +40,7 @@ class SemanticVoiceTest {
     private val notice = "会议通知\n时间：下午3点到4点\n请准时参会。"
     private fun plan(op: String, scope: String = "turn", anchor: String = "", text: String = "", instruction: String = "", state: String = "final") =
         Gson().toJson(mapOf("op" to op, "scope" to scope, "anchor" to anchor, "text" to text, "instruction" to instruction, "state" to state))
-    private class Editor(initial: String) : SimulatedEditorInputConnection(initial) {
+    internal open class Editor(initial: String) : SimulatedEditorInputConnection(initial) {
         val drafts = mutableListOf<String>()
         val writes = mutableListOf<String>()
         val events = mutableListOf<List<Any>>()
@@ -65,8 +65,7 @@ class SemanticVoiceTest {
             return ignore || super.commitText(text, newCursorPosition)
         }
     }
-    private class Mic(initial: String = "") : AutoCloseable {
-        val editor = Editor(initial)
+    internal class Mic(initial: String = "", var editor: Editor = Editor(initial)) : AutoCloseable {
         val requests = mutableListOf<String>()
         var reply: (Int) -> String = { error("unexpected call") }
         var stopped = 0L

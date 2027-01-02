@@ -80,6 +80,8 @@ class VoiceController(
         val binding = java.lang.ref.WeakReference(connection)
         var delivered = false
         var document: VoiceDocument? = null
+        var insert: VoiceInsert? = null
+        var observation: Job? = null
         var selection = ""
         var selectionRange: IntRange? = null
         var token = -1
@@ -116,6 +118,8 @@ class VoiceController(
     private fun canRevise() = !editorComposing && !host.stateFlow.value.isFlypyComposing &&
         !host.stateFlow.value.isAiInlineInputActive && !privateField()
     private var verifiedUndo: UndoSnapshot? = null
+    private val unresolved = UnresolvedInserts()
+    private var speechToken = -1
     private var field = java.lang.ref.WeakReference<InputConnection?>(null)
 
     private fun privateField(): Boolean {
@@ -127,14 +131,21 @@ class VoiceController(
     internal fun prepareSpeech(owner: RecordingOwner, selection: String) {
         if (!stillBound(owner) || privateField()) return
         val ic = owner.binding.get() ?: return
-        if (field.get() !== ic) speech.forget()
-        field = owner.binding
         owner.token = host.stateFlow.value.inputSessionToken
+        if (field.get() !== ic || speechToken != owner.token) {
+            speech.forget()
+            verifiedUndo = null
+            unresolved.clear()
+        }
+        speechToken = owner.token
+        field = owner.binding
         owner.selection = selection
         owner.readingHint = readingEditor()
         owner.reading = owner.readingHint?.let(ReadingPreview::begin)
         owner.selectionRange = lastSelection
-        owner.document = VoiceDocument.read(ic)?.takeIf { doc ->
+        owner.document = VoiceDocument.read(ic) {
+            stillBound(owner) && owner.token == host.stateFlow.value.inputSessionToken && !privateField()
+        }?.takeIf { doc ->
             val range = owner.selectionRange
             val count = host.stateFlow.value.textEditSelectedCharCount
             (!doc.selected || !host.stateFlow.value.ignoreSelectionForThisTurn) &&
@@ -144,6 +155,17 @@ class VoiceController(
                     doc.selected && range.last - range.first == doc.end - doc.start &&
                         (doc.selectionOnly || range.first == doc.offset + doc.start))
         }
+        owner.insert = owner.document?.takeIf { it.start >= 0 && !it.selected && !it.selectionOnly }?.let { doc ->
+            VoiceInsert(doc, unresolved).also { insert ->
+                owner.selectionRange?.let { insert.selection(it, editorComposing) }
+                if (editorComposing || owner.selectionRange != lastSelection) insert.retire()
+            }
+        }
+    }
+
+    internal fun retireVoiceInsert() {
+        voiceGeneration.insert?.retire()
+        voiceGeneration.observation?.cancel()
     }
 
     // Unknown, known caret and non-empty absolute selection must remain distinct. An
@@ -156,9 +178,16 @@ class VoiceController(
     }
 
     internal fun undoVerified(marker: UndoSnapshot) {
+        if (marker !== verifiedUndo) {
+            host.showQuickActionToast("原文无法核对，未撤销")
+            return // A stale button must not consume a newer turn's undo.
+        }
         val ic = field.get()
-        val success = if (ic == null || marker !== verifiedUndo || privateField()) false else {
-            val editor = VoiceEditor.android(ic) { host.currentInputConnection() === ic && canRevise() }
+        val success = if (ic == null || privateField()) false else {
+            val editor = VoiceEditor.android(ic) {
+                marker === verifiedUndo && speechToken == host.stateFlow.value.inputSessionToken &&
+                    host.currentInputConnection() === ic && canRevise()
+            }
             speech.undoFor(editor.read())?.let { editor.replace(it) } == true
         }
         verifiedUndo = null
@@ -168,6 +197,7 @@ class VoiceController(
     }
 
     fun onInputBindingChanged() {
+        unresolved.clear()
         editorComposing = false
         speech.forget()
         verifiedUndo = null
@@ -209,6 +239,7 @@ class VoiceController(
     }
 
     private fun invalidateRecording() {
+        retireVoiceInsert()
         openReview()?.dismiss()
         ReadingPreview.cancel(voiceGeneration.reading)
         voiceGeneration.pauses?.cancel()
@@ -1529,29 +1560,7 @@ class VoiceController(
                         liveWriteStatus = LiveWriteUiStatus.INACTIVE) }
                     scheduleToastReset()
                 } else if (unified && useModel && routed is VoiceResult.Insert) {
-                    // The exact routed text is the only write. A successful IPC is not an editor echo.
-                    val d = originalDoc
-                    if (d == null || d.start < 0 || d.selected || !unchanged())
-                        return recover("输入位置未核对，未自动写入", finalOutput)
-                    val applied = editor?.replace(VoicePatch(d, d.start, "", finalOutput)) == true
-                    if (!checkBinding(owner)) return
-                    if (privateField() || owner.token != host.stateFlow.value.inputSessionToken) {
-                        cancelRecordingOrProcessing()
-                        return
-                    }
-                    if (!applied) return recover("未能核对写入，请检查原文，勿重复提交", finalOutput)
-                    val caret = d.offset + d.start + finalOutput.length
-                    lastSelection = caret..caret
-                    verifiedUndo = UndoSnapshot("", 0, verifiedVoiceOnly = true)
-                    host.pushUndoSnapshot(verifiedUndo)
-                    onExternalCommitToEngine(finalOutput)
-                    host.onDictationCommittedForAutoLearn(d.text.replaceRange(d.start, d.end, finalOutput))
-                    host.performHaptic(strong = true)
-                    host.stateFlow.update { it.copy(voicePhase = VoicePhase.SuccessToast(
-                        formatSuccessToastPreview(finalOutput), displayLatencyMs), undoSnapshot = verifiedUndo,
-                        activeIntentMode = VoiceIntentMode.DICTATE, voiceSubPanel = VoiceSubPanel.NONE,
-                        liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "") }
-                    scheduleToastReset()
+                    if (!commitModelInsert(owner, routed, settings, displayLatencyMs)) return
                 } else {
                     val updated = if (resolvedIntent == VoiceIntentMode.HELP_ME_WRITE && snapshot.currentEditorText.isNotBlank()) {
                         val replaced = replaceFullEditorTextSafely(finalOutput, snapshot.currentEditorText)
@@ -1591,7 +1600,7 @@ class VoiceController(
                         return
                     }
                 }
-                if (unified && stillBound(owner) && routed is VoiceResult.Insert) {
+                if (unified && !useModel && stillBound(owner) && routed is VoiceResult.Insert) {
                     val after = editor?.read()
                     val at = original?.start?.takeIf { it >= 0 } ?: ((after?.start ?: -1) - finalOutput.length)
                     val patch = if (original != null && at in 0..original.text.length) VoicePatch(original, at, "", finalOutput) else null
@@ -1978,6 +1987,7 @@ class VoiceController(
 
     fun dismissErrorBanner() {
         if (host.stateFlow.value.voicePhase !is VoicePhase.Error) return
+        retireVoiceInsert()
         speech.cancelChoice()
         ReadingPreview.cancel(voiceGeneration.reading)
         recovery.clear()
@@ -2008,6 +2018,84 @@ class VoiceController(
                 recoveryText = if (!privateField && outcome.failure == DraftFailure.UNVERIFIED) outcome.rawWrittenText else ""),
                 liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "")
         }
+    }
+
+    private fun commitModelInsert(
+        owner: RecordingOwner, routed: VoiceResult.Insert, settings: AppSettings, latencyMs: Long
+    ): Boolean {
+        if (!checkBinding(owner)) return false
+        val ic = owner.binding.get() ?: return false
+        val insert = owner.insert
+        val patch = owner.document?.let { VoicePatch(it, it.start, "", routed.text) }
+        fun current(): Boolean {
+            val state = host.stateFlow.value
+            return stillBound(owner) && owner.token == state.inputSessionToken && canRevise() &&
+                settings == host.repository.settings.value && !state.ignoreSelectionForThisTurn &&
+                state.textEditSelectedCharCount == 0 && state.rawSelectedText.isEmpty()
+        }
+        val result = if (insert == null || patch == null) VoiceInsert.Result.NOT_ATTEMPTED
+            else insert.attempt(ic, patch, ::current)
+        if (!checkBinding(owner)) return false
+        if (privateField() || owner.token != host.stateFlow.value.inputSessionToken) {
+            cancelRecordingOrProcessing()
+            return false
+        }
+        if (result == VoiceInsert.Result.VERIFIED_APPLIED) {
+            confirmInsert(checkNotNull(patch), routed.undoText, latencyMs)
+            return true
+        }
+        activeVoiceSessionSid = ""
+        val unknown = result == VoiceInsert.Result.ATTEMPTED_UNKNOWN
+        if (unknown) {
+            // A still-visible prior document is not evidence that the last attempt failed.
+            speech.forget()
+            verifiedUndo = null
+            host.retireVoiceUndo()
+            host.clearAutoLearnBaseline()
+        } else {
+            // No IPC: do not infer prior material, but explicit undo can still re-prove it.
+            speech.forgetMaterial()
+        }
+        val error = VoicePhase.Error(if (unknown) "未能核对写入，请检查原文，勿重复提交"
+            else "输入位置未核对，未自动写入，可复制口述", false, false, false, recoveryText = routed.text)
+        val top = host.peekTopUndoSnapshot()
+        host.stateFlow.update { it.copy(voicePhase = error, liveWriteStatus = LiveWriteUiStatus.INACTIVE,
+            undoSnapshot = top?.takeUnless { marker -> marker.verifiedVoiceOnly && marker !== verifiedUndo },
+            streamingPartialPreview = "") }
+        if (unknown && insert != null && patch != null && insert.canObserve()) {
+            // Not a child of withAudioFile: never hold the scratch WAV, processing gate or retry
+            // ticket. A late echo may only promote this exact warning, never replay the pipeline.
+            owner.observation = host.scope.launch {
+                fun observing() = isActive && host.stateFlow.value.voicePhase === error && current()
+                for (wait in longArrayOf(40, 80)) {
+                    delay(wait)
+                    if (!observing() || !insert.canObserve()) break
+                    val connection = owner.binding.get() ?: break
+                    if (insert.reconcile(connection, patch, ::observing) == VoiceInsert.Result.VERIFIED_APPLIED) {
+                        if (observing()) confirmInsert(patch, routed.undoText, latencyMs)
+                        break
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun confirmInsert(patch: VoicePatch, undoText: String?, latencyMs: Long) {
+        val caret = patch.before.offset + patch.at + patch.value.length
+        lastSelection = caret..caret
+        // Use the snapshot just proved. Another read can be stale again.
+        speech.recorded(patch, true, undoText)
+        verifiedUndo = UndoSnapshot("", 0, verifiedVoiceOnly = true)
+        host.pushUndoSnapshot(verifiedUndo)
+        onExternalCommitToEngine(patch.value)
+        host.onDictationCommittedForAutoLearn(patch.after.text)
+        host.performHaptic(strong = true)
+        host.stateFlow.update { it.copy(voicePhase = VoicePhase.SuccessToast(
+            formatSuccessToastPreview(patch.value), latencyMs), undoSnapshot = verifiedUndo,
+            activeIntentMode = VoiceIntentMode.DICTATE, voiceSubPanel = VoiceSubPanel.NONE,
+            liveWriteStatus = LiveWriteUiStatus.INACTIVE, streamingPartialPreview = "") }
+        scheduleToastReset()
     }
 
     // Keep the Boolean conversion out of the large suspend method (see proguard-rules.pro).
@@ -2369,6 +2457,7 @@ class VoiceController(
         editorComposing = candidatesStart >= 0 && candidatesEnd > candidatesStart
         lastSelection = if (newSelStart >= 0 && newSelEnd >= 0)
             minOf(newSelStart, newSelEnd)..maxOf(newSelStart, newSelEnd) else null
+        voiceGeneration.insert?.selection(lastSelection, editorComposing)
         openReview()?.let { card ->
             val owner = voiceGeneration
             val doc = owner.document
@@ -2386,6 +2475,8 @@ class VoiceController(
 
     /** An editor change can occur without the keyboard window ever being hidden. */
     fun finishEditorSession() {
+        unresolved.clear()
+        verifiedUndo = null
         speech.forget()
         field.clear()
         invalidateRecording()
@@ -2412,6 +2503,7 @@ class VoiceController(
     }
 
     fun stopRecordingOnTabSwitchOrWindowHidden() {
+        retireVoiceInsert()
         openReview()?.dismiss()
         speech.cancelChoice()
         host.stateFlow.update { state ->
@@ -2444,6 +2536,7 @@ class VoiceController(
     }
 
     fun onDestroy() {
+        unresolved.clear()
         recovery.clear()
         invalidateRecording()
         cancelOwnedCapture()
