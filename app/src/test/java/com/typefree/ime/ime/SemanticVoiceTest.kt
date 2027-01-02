@@ -45,6 +45,16 @@ class SemanticVoiceTest {
         val writes = mutableListOf<String>()
         val events = mutableListOf<List<Any>>()
         var ignore = false
+        var windowStart = 0
+        override fun getExtractedText(request: android.view.inputmethod.ExtractedTextRequest?, flags: Int): android.view.inputmethod.ExtractedText? =
+            super.getExtractedText(request, flags)?.apply {
+                if (windowStart > minOf(cursorStart, cursorEnd)) return null
+                val full = text ?: return null
+                text = full.subSequence(windowStart, full.length)
+                startOffset = windowStart
+                selectionStart -= windowStart
+                selectionEnd -= windowStart
+            }
         override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
             drafts += text.toString()
             return true
@@ -64,7 +74,10 @@ class SemanticVoiceTest {
         var finish = "stop"
         var code = 200
         val host = FullSimulatedImeHost(initialState = ImeUiState(inputSessionToken = 81, currentInputType = 1),
-            mockConnection = editor, aiEngine = AiPipelineEngine(httpClient = OkHttpClient.Builder().addInterceptor { chain ->
+            mockConnection = editor, aiEngine = AiPipelineEngine(httpClient = OkHttpClient.Builder()
+                .dns(object : okhttp3.Dns {
+                    override fun lookup(hostname: String): List<java.net.InetAddress> = throw AssertionError("test transport must not use DNS")
+                }).addInterceptor { chain ->
                 val request = chain.request()
                 check(request.url.host == "synthetic.invalid")
                 val payload = Buffer().also { request.body!!.writeTo(it) }.readUtf8()
@@ -149,6 +162,111 @@ class SemanticVoiceTest {
             assertTrue(editor.drafts.isEmpty())
         }
         override fun close() { voice.finishEditorSession(); host.dispose(); file.delete() }
+    }
+
+    @Test fun chatMixedFinalPunctuationUsesOnlyLocallyProvedSpokenChange() = runBlocking {
+        val raw = "行，我知道了把逗号删掉。"
+        Mic("未口述的邻文🙂").use { f ->
+            f.reply = { plan("replace", "punctuation", "，", "", raw) }
+            f.say(raw, listOf(LiveTranscript(finalized = "行，我知道了"), LiveTranscript(interim = "把逗号删"),
+                LiveTranscript(finalized = raw)), handsFree = true)
+            assertEquals(1, f.requests.size); assertTrue(f.reviews.isEmpty())
+            assertFalse(f.requests.single().contains("未口述的邻文"))
+            assertEquals(listOf("行我知道了"), f.editor.writes); assertTrue(f.phase is VoicePhase.SuccessToast)
+            f.say("撤销"); assertEquals("未口述的邻文🙂行，我知道了", f.editor.currentText())
+        }
+        for ((old, replacement) in listOf("，" to "，删掉", "。" to "", "，" to "。")) Mic("邻文🙂").use { f ->
+            f.reply = { plan("replace", "punctuation", old, replacement, raw) }
+            f.say(raw); assertEquals(1, f.requests.size); assertTrue(f.editor.writes.isEmpty() && f.reviews.isEmpty())
+            assertEquals("邻文🙂", f.editor.currentText()); assertTrue(f.phase is VoicePhase.Error)
+        }
+    }
+
+    @Test fun chatBoundedPriorCanBeRewrittenOnlyAfterExplicitSourceAndApplyApproval() = runBlocking {
+        val outside = "窗外🙂"
+        val visible = "未授权邻句。"
+        val command = "把刚才那句话转成一个会议通知。"
+        for (stale in listOf(false, true)) Mic(outside + visible).use { f ->
+            f.editor.windowStart = outside.length
+            f.reply = { n -> when(n) {
+                1 -> plan("dictate")
+                2 -> plan("need", "previous", instruction = command)
+                3 -> plan("replace", "previous", source, notice, command)
+                else -> error("unexpected extra round")
+            } }
+            f.say(source)
+            assertEquals(listOf(source), f.editor.writes)
+            if (stale) f.editor.textBuffer.setCharAt(outside.length, '异')
+            f.decision = { card ->
+                assertEquals(listOf(source), f.editor.writes)
+                assertFalse(f.requests.any { it.contains(visible) || it.contains(outside) })
+                assertEquals(if (card.phase == VoiceReview.Phase.SEND) source else notice, card.items.single().let {
+                    if (card.phase == VoiceReview.Phase.SEND) it.old else it.draft
+                }); assertTrue(card.choose(0))
+            }
+            f.say(command)
+            if (stale) {
+                assertEquals(2, f.requests.size); assertTrue(f.reviews.isEmpty()); assertEquals(listOf(source), f.editor.writes)
+                assertEquals(0, f.user(1).getAsJsonArray("available").size()); assertFalse(f.user(1).has("material"))
+            } else {
+                assertTrue(f.user(1).getAsJsonArray("available").any { it.asString == "previous" })
+                assertFalse(f.user(1).has("material")); assertEquals(source, f.user(2)["material"].asString)
+                assertEquals(listOf(VoiceReview.Phase.SEND, VoiceReview.Phase.APPLY), f.reviews.map { it.phase })
+                assertEquals(listOf(source, notice), f.editor.writes)
+                f.say("撤销"); assertEquals(outside + visible + source, f.editor.currentText())
+                assertEquals(3, f.requests.size)
+            }
+        }
+    }
+
+    @Test fun chatSingleVisiblePunctuationMatchStillRequiresConfirmationInBoundedEditor() = runBlocking {
+        val raw = "在界面和同时之间加个逗号"
+        val outside = "隐藏窗口🙂"
+        for (approve in listOf(false, true)) Mic(outside + "界面同时可以").use { f ->
+            f.editor.windowStart = outside.length
+            f.reply = { plan("replace", "punctuation", "", "，", raw) }
+            f.decision = { card ->
+                assertTrue(f.editor.writes.isEmpty())
+                assertEquals(VoiceReview.Phase.APPLY, card.phase)
+                if (approve) assertTrue(card.choose(0)) else card.dismiss()
+            }
+            f.say(raw); assertEquals(1, f.requests.size); assertEquals(1, f.reviews.size)
+            assertFalse(f.requests.single().contains(outside))
+            assertEquals(if (approve) outside + "界面，同时可以" else outside + "界面同时可以", f.editor.currentText())
+            assertEquals(if (approve) listOf("，") else emptyList<String>(), f.editor.writes)
+        }
+    }
+
+    @Test fun chatUnreadableEditorKeepsLocalSpeechAndDoesNotCallModel() = runBlocking {
+        val raw = "普通聊天口述。"
+        Mic("现有聊天草稿").use { f ->
+            f.editor.unavailable = true
+            f.say(raw)
+            assertTrue(f.requests.isEmpty() && f.editor.writes.isEmpty())
+            val error = f.phase as VoicePhase.Error
+            assertEquals(raw, error.recoveryText)
+            assertEquals("输入框未提供可核对的位置，本次未写入。请重新放置光标；口述已保留", error.message)
+        }
+    }
+
+    @Test fun chatResponseFailureAndUnverifiedCommitAreDifferentAndNeverRetry() = runBlocking {
+        for (echo in listOf(false, true)) Mic("聊天草稿🙂").use { f ->
+            val raw = "我晚一点到。"
+            f.reply = { if (echo) plan("dictate") else "not-json" }
+            f.editor.ignore = echo
+            f.say(raw)
+            val error = f.phase as VoicePhase.Error
+            assertEquals(raw, error.recoveryText); assertEquals(1, f.requests.size)
+            assertEquals(if (echo) listOf(raw) else emptyList<String>(), f.editor.writes)
+            assertEquals("聊天草稿🙂", f.editor.currentText())
+            assertTrue(error.message, error.message.contains(if (echo) "勿重复提交" else "未取得可核对的结果"))
+        }
+        Mic("聊天草稿🙂").use { f ->
+            f.reply = { plan("dictate") }
+            f.say("我晚一点到。")
+            assertEquals("聊天草稿🙂我晚一点到。", f.editor.currentText()); assertTrue(f.phase is VoicePhase.SuccessToast)
+            f.say("撤销"); assertEquals("聊天草稿🙂", f.editor.currentText()); assertEquals(1, f.requests.size)
+        }
     }
 
     @Test fun actualHandsFreeFramesOneSemanticCallOneWriteAndUndo() = runBlocking {

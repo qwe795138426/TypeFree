@@ -313,6 +313,19 @@ clarify 是停下不改的信号，不是问句文本。若真实修改意图已
         if (scope == "punctuation") {
             require(op == "replace" && cue == speech && source == null && !doc.selectionOnly && sources != null)
             val verified = BoundarySpeech.resolve(speech, doc) { recent }
+            if (verified is VoiceResult.Insert) {
+                // A mixed final may contain spoken text followed by a punctuation command.
+                // Insert only the local result, and only if the model's single-mark operands
+                // agree exactly with the local change to the preserved spoken text.
+                val spoken = verified.undoText ?: return unclear()
+                val at = spoken.commonPrefixWith(verified.text).length
+                val mark = anchor + text
+                if (p.state == "final" && !doc.selected && doc.start >= 0 && mark.length == 1 &&
+                    mark[0] in "，,。．.、；;：:" && at in 0..(spoken.length - anchor.length) &&
+                    spoken.startsWith(anchor, at) && spoken.replaceRange(at, at + anchor.length, text) == verified.text)
+                    return verified
+                return unclear()
+            }
             val options = when (verified) {
                 is VoiceResult.Edit -> listOf(verified.patch)
                 is VoiceResult.Hold -> if (!verified.mixedSpeech) verified.choices else emptyList()
@@ -320,7 +333,8 @@ clarify 是停下不改的信号，不是问句文本。若真实修改意图已
             }
             if (options.isEmpty() || options.any { it.old != anchor || it.value != text || it.before != doc ||
                     (doc.selected && (it.at < doc.start || it.end > doc.end)) }) return unclear()
-            return localDecision(p, options)
+            // A locally visible single hit can still require review when the rest of the field is unknown.
+            return localDecision(p, options, ambiguous = verified is VoiceResult.Hold)
         }
         if (scope == "document") {
             require(source == null && sources != null && anchor.isNotBlank() && cue == speech && anchor in cue)

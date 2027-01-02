@@ -70,14 +70,16 @@ internal class UnifiedSpeech {
     else VoiceResult.Hold("未生成成稿，原文未改，可复制本地草稿", "会议通知\n$source\n请准时参会。")
 
     // Preserve the existing offline copyable fallback. It is never an authority to write.
-    fun unavailable(raw: String, doc: VoiceDocument?): VoiceResult.Hold {
+    fun unavailable(raw: String, doc: VoiceDocument?, editorUnreadable: Boolean = false): VoiceResult.Hold {
         val line = CorrectionGrammar.clean(raw)
         if (line.endsWith("会议通知") && (transform.matches(line) || standaloneTransform.matches(line))) {
             val material = if (doc?.selected == true) doc.text.substring(doc.start, doc.end)
                 else lastTurn(doc, sentenceOnly = true)?.old
             return meetingPreview(material?.takeIf { it.length <= CORRECTION_LIMIT })
         }
-        return VoiceResult.Hold("未取得可核对的结果，未写入；以下是识别原文", raw)
+        val reason = if (editorUnreadable) "输入框未提供可核对的位置，本次未写入。请重新放置光标；口述已保留"
+            else "未取得可核对的结果，未写入；以下是识别原文"
+        return VoiceResult.Hold(reason, raw)
     }
 
     fun rememberChoices(result: VoiceResult) {
@@ -88,8 +90,11 @@ internal class UnifiedSpeech {
                      confirm: suspend (VoiceReview) -> Int): SemanticTurn {
         clarification = null
         expiredAnswer = false
-        val recent = if (allowContext && doc.complete) lastTurn(doc, sentenceOnly = true) else null
-        val previous = if (allowContext && doc.complete) lastTurn(doc, sentenceOnly = false) else null
+        // The last turn is our own verified insertion, not arbitrary surrounding text.
+        // For a partial window lastTurn requires identical text, offset and caret to
+        // the original readback. No matching window means no offered material.
+        val recent = if (allowContext) lastTurn(doc, sentenceOnly = true) else null
+        val previous = if (allowContext) lastTurn(doc, sentenceOnly = false) else null
         val sources = if (allowContext) SpeechMaterial(doc, previous, recent) else null
         return SemanticTurn(raw, doc, sources, current, confirm) {
             // Only an IME-local fallback, never a grant for the model.

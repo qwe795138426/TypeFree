@@ -1415,7 +1415,7 @@ class VoiceController(
                     // Explicit raw/offline dictation retains its existing local-only controls.
                     // A failure of an enabled model never falls through to this branch.
                     !useModel -> speech.route(raw, raw, originalDoc, canPreviewSource = { settings.useSurroundingContext && unchanged() })
-                    originalDoc == null -> speech.unavailable(raw, null)
+                    originalDoc == null -> speech.unavailable(raw, null, editorUnreadable = true)
                     composer?.wasFrozenDuringSession == true || !unchanged() ->
                         VoiceResult.Hold("未能核对输入位置，请重新选择", "")
                     originalDoc.selected && !settings.useSurroundingContext ->
