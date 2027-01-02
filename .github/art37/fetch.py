@@ -11,7 +11,7 @@ from zipfile import ZipFile
 
 REPO = 'qwe795138426/TypeFree'
 APK = 'TypeFree-standard-release-unsigned.apk'
-VERSIONS = ('200', '201', '202')
+VERSIONS = ('200', '201', '204')
 PINS = json.loads(Path(__file__).with_name('pins.json').read_text())
 
 
@@ -83,11 +83,11 @@ def unpack(v, pin, blob, tools):
 
 def boundary(v, path, tools):
     # Print actual dexdump instructions, scoped to the pinned coroutine, never an app log.
-    cls, pc, registers = {'200': ('jb', '16e0', '263'), '201': ('kb', '183f', '353'),
-                          '202': ('kb', '1840', '353')}[v]
+    cls, method_name, pc, registers = {'200': ('jb', 's', '16e0', '263'), '201': ('kb', 's', '183f', '353'),
+                          '204': ('mb', 'v', '167e', '351')}[v]
     descriptor = f'LC3/{cls};'
     target = ('.commitResolvedOutput:(Ljava/lang/String;Ljava/lang/String;JLcom/typefree/ime/data/VoiceIntentMode;)Z'
-              if v == '202' else '.k:(Ljava/lang/String;Ljava/lang/String;JZ)Z')
+              if v == '204' else '.k:(Ljava/lang/String;Ljava/lang/String;JZ)Z')
     hits = []
     inside = method = False
     with sp.Popen([tools / 'dexdump', '-d', path], stdout=sp.PIPE) as proc:
@@ -98,14 +98,14 @@ def boundary(v, path, tools):
             if not inside:
                 continue
             if raw.startswith(b'      name '):
-                method = raw.split()[-1] == b"'s'"
+                method = raw.split()[-1] == ("'" + method_name + "'").encode()
             if method and raw.startswith(b'      registers '):
                 require(raw.split()[-1] == registers.encode(), 'coroutine registers')
             if method and ('|' + pc + ': invoke-').encode() in raw:
                 hits.append(raw.decode().split('|', 1)[1].strip())
         require(proc.wait() == 0, 'dexdump')
     require(len(hits) == 1 and descriptor + target in hits[0] and '/range ' in hits[0], 'actual DEX call')
-    print('vc=' + v, descriptor + '.s', hits[0], flush=True)
+    print('vc=' + v, descriptor + '.' + method_name, hits[0], flush=True)
 
 
 if __name__ == '__main__':

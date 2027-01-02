@@ -49,29 +49,29 @@
     "apk_sha256": "cecd5dc841f39b584d732975b75faab9c4208414a4331802305a1ec7883f8fbf",
     "dex_sha256": "a992a98c96a586e70e32fb976ba52c92d517d50063c297fb21a1643659ee0728"
   },
-  "202": {
+  "204": {
     "artifact": {
-      "created_at": "2027-01-02T06:14:08Z",
-      "digest": "sha256:ec790ddab29a80ad276a638970a1f212fbd53edae9774bb121474ec008e5bc1c",
+      "created_at": "2027-01-02T09:42:32Z",
+      "digest": "sha256:397064d3e394a8ce4726f5513fd034d89fb83284803f66571cc47374f5518370",
       "expired": false,
-      "expires_at": "2027-01-03T06:14:05Z",
-      "id": 18450041696,
-      "name": "standard-trial-release-unsigned-202-5a44b1c",
-      "size_in_bytes": 41894180,
+      "expires_at": "2027-01-03T09:42:29Z",
+      "id": 18458836388,
+      "name": "standard-trial-release-unsigned-204-70bf69e",
+      "size_in_bytes": 41897731,
       "workflow_run": {
-        "head_branch": "ci/r6-411-release-202-ae5c422",
+        "head_branch": "ci/r6-411-release-204-eba5ea8",
         "head_repository_id": 1504386601,
-        "head_sha": "a2fd1312510d002924b297ce1870567559ce7be0",
-        "id": 53256861065,
+        "head_sha": "8b1110a61f6895f45c7cb0403be1967ac5a4fda7",
+        "id": 53278571669,
         "repository_id": 1504386601
       }
     },
-    "validation": "5a44b1cbaf2cd2f9097fb62ef13edc96ea52653b",
-    "tree": "ae5c42238b635f831001123fe400ba2e04182b5c",
-    "product": "d0b958909090b2d86434c0c54880659d7f1f5952",
-    "receipt_sha256": "e4ff6abb4e047ccca32b67a76f68eb59c11dd5564ab9b7028ec26cf01f8cf274",
-    "apk_bytes": 42637638,
-    "apk_sha256": "dd11fb806e4855cda755f2592c356611492486dce8ce828dfa931d0107797a46",
-    "dex_sha256": "4ea3378bbb80f5141bb1206d4b8e5cb6a4b544d625c6595ad623e215f040b3f6"
+    "validation": "70bf69ee25cae0fd113f7e44547c667bd04f8d17",
+    "tree": "eba5ea8f14dd4ae9a09cf29fd46314066b3ea024",
+    "product": "4d316ac40f32d79c50b27533ebd51b769fa34c08",
+    "receipt_sha256": "b5472ba63ad1c757e3e7bb2a104c5116da825a0de5f359759bf1923ca98089f9",
+    "apk_bytes": 42642106,
+    "apk_sha256": "b0c649b89746ddbb8f633f071eb59fd706e05deaa63385a083452cbb3d61ba5c",
+    "dex_sha256": "747652d528dc0e46a50a1f2687c72b85765ab2c559ac28a7f1c2c7bdf820f921"
   }
 }

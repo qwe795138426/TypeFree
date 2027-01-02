@@ -85,7 +85,7 @@ def run():
             # Only validated constructor / verifier output, never logcat, boot logs or arbitrary errors.
             print(r.stdout, end='', flush=True)
             passed.append(v)
-    require(passed == ['200', '200', '201', '201', '202', '202'], 'incomplete')
+    require(passed == ['200', '200', '201', '201', '204', '204'], 'incomplete')
     print('ART37_GATE_PASS', os.environ['GITHUB_RUN_ID'], os.environ['GITHUB_SHA'], *passed)
 
 
