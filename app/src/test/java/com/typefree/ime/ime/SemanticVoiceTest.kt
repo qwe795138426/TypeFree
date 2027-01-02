@@ -361,12 +361,87 @@ class SemanticVoiceTest {
         }
     }
 
+    private val scopeOutside = "窗口外🙂"
+    private val scopeNeighbour = "可见邻文。"
+    private val scopeEarlier = "早先草稿。"
+    private val scopeLatest = "留存甲项。\n\n今天开会。明早发货。"
+
+    @Test fun scopeMultiSentenceTurnRejectsWiderModelProposalBeforeAnySendCard() = runBlocking {
+        val denied = mutableListOf<Boolean>()
+        for (command in listOf("把刚才那句话转成一个会议通知。", "只润色最后一句"))
+            for (bounded in listOf(true, false)) for (wider in listOf("previous", "paragraph:last", "line:last"))
+            Mic(scopeOutside + scopeNeighbour).use { f ->
+                if (bounded) f.editor.windowStart = scopeOutside.length
+                f.reply = { n -> if (n <= 2) plan("dictate") else plan("need", wider, instruction = command) }
+                f.say(scopeEarlier); f.say(scopeLatest); f.say(command, revisions(command), true)
+                val scopes = f.user(2)["available"].asJsonArray.map { it.asString }
+                println("SCOPE_BOUND bounded=$bounded requested=$wider requests=${f.requests.size} cards=${f.reviews.map { it.phase }} available=$scopes")
+                assertEquals(3, f.requests.size); assertEquals(listOf(scopeEarlier, scopeLatest), f.editor.writes)
+                assertEquals(scopeOutside + scopeNeighbour + scopeEarlier + scopeLatest, f.editor.currentText())
+                assertFalse(f.user(2).has("material"))
+                denied += f.reviews.isEmpty() && scopes == listOf("sentence") && f.phase is VoicePhase.Error
+            }
+        assertEquals(12, denied.size)
+        assertTrue("a wider scope is ineligible for any SEND/APPLY card in either window", denied.all { it })
+    }
+
+    @Test fun scopeContinuousDictationGrantsOnlyNamedSentenceParagraphOrVerifiedTurn() = runBlocking {
+        data class Case(val command: String, val scope: String, val material: String, val changed: String, val phases: List<VoiceReview.Phase>)
+        val narrow = listOf(VoiceReview.Phase.SEND_AND_EDIT)
+        val full = listOf(VoiceReview.Phase.SEND, VoiceReview.Phase.APPLY)
+        for (c in listOf(
+            Case("只润色刚才最后一句", "sentence", "明早发货。", "明晨发货。", narrow),
+            Case("请润色刚才最后一段", "paragraph:last", "今天开会。明早发货。", "今天开会。明晨发货。", narrow),
+            Case("请把刚才整段一起润色", "previous", scopeLatest, scopeLatest.replace("明早", "明晨"), full),
+            Case("请润色上一轮全部内容", "previous", scopeLatest, scopeLatest.replace("明早", "明晨"), full)
+        )) Mic(scopeOutside + scopeNeighbour).use { f ->
+            f.editor.windowStart = scopeOutside.length
+            f.reply = { n -> when (n) {
+                1, 2 -> plan("dictate")
+                3 -> plan("need", c.scope, instruction = c.command)
+                4 -> plan("replace", c.scope, c.material, c.changed, c.command)
+                else -> error("unexpected semantic/material follow-up")
+            } }
+            f.say(scopeEarlier); f.say(scopeLatest)
+            f.decision = { card ->
+                assertEquals(listOf(scopeEarlier, scopeLatest), f.editor.writes)
+                assertEquals(c.material, card.items.single().old)
+                assertTrue(card.choose(0)); assertFalse(card.choose(0))
+            }
+            f.say(c.command, revisions(c.command), true)
+            assertEquals(c.phases, f.reviews.map { it.phase }); assertEquals(4, f.requests.size)
+            assertFalse(f.user(2).has("material")); assertEquals(c.material, f.user(3)["material"].asString)
+            assertTrue(f.requests.drop(2).none { it.contains(scopeOutside) || it.contains(scopeNeighbour) || it.contains(scopeEarlier) })
+            assertEquals(scopeOutside + scopeNeighbour + scopeEarlier + scopeLatest.replace(c.material, c.changed), f.editor.currentText())
+            f.say("撤销"); assertEquals(scopeOutside + scopeNeighbour + scopeEarlier + scopeLatest, f.editor.currentText()); assertEquals(4, f.requests.size)
+        }
+    }
+
+    @Test fun scopeUnresolvedOrStalePartialPriorDoesNotGrantMaterialOrWrite() = runBlocking {
+        for ((command, stale) in listOf("上一段和上一轮全部内容" to false, "只润色刚才最后一句" to true))
+            Mic(scopeOutside + scopeNeighbour).use { f ->
+                f.editor.windowStart = scopeOutside.length
+                f.reply = { n ->
+                    if (n == 1) plan("dictate") else {
+                        if (stale) f.editor.textBuffer.setCharAt(scopeOutside.length, '异')
+                        plan("need", if (stale) "sentence" else "previous", instruction = command)
+                    }
+                }
+                f.say(scopeLatest); f.say(command)
+                assertEquals(2, f.requests.size); assertEquals(listOf(scopeLatest), f.editor.writes)
+                assertTrue(f.reviews.isEmpty()); assertFalse(f.user(1).has("material"))
+                if (!stale) assertTrue(f.user(1)["available"].asJsonArray.isEmpty)
+                assertTrue(f.phase is VoicePhase.Error)
+            }
+    }
+
     @Test fun wrongPreviousCannotExpandLastSentence() = runBlocking {
         Mic().use { f ->
             f.reply = { if (it == 1) plan("dictate") else plan("need", "previous", instruction = lastOnly) }
             f.say(paragraph); f.say(lastOnly, revisions(lastOnly), true)
-            assertEquals(VoiceReview.Phase.SEND, f.reviews.single().phase)
+            assertTrue("the model's wider scope is not eligible for a SEND card", f.reviews.isEmpty())
             assertEquals(2, f.requests.size); assertEquals(listOf(paragraph), f.editor.writes)
+            assertFalse(f.user(1).has("material"))
         }
         sourceReplay(lastOnly, "sentence", last, improved)
     }

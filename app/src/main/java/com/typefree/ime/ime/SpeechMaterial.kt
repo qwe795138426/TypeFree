@@ -1,18 +1,38 @@
 package com.typefree.ime.ime
 
+internal enum class PriorSpeechScope { SENTENCE, PARAGRAPH, TURN }
+
 /** Address resolution only. A selection or verified previous turn is an upper bound,
  * never evidence of an instruction or permission to disclose it. */
 internal class SpeechMaterial(
     private val doc: VoiceDocument,
     private val previous: VoicePatch?,
-    val recent: VoicePatch?
+    val recent: VoicePatch?,
+    scope: PriorSpeechScope? = null
 ) {
     private val selected = if (doc.selected && !doc.selectionOnly) VoicePatch(doc, doc.start,
         doc.text.substring(doc.start, doc.end), "") else null
     private val upper = if (doc.selected) selected else previous
+    private val sentence = if (doc.selected) selected?.let(::lastSentence) else recent
+    // An explicit narrower source bounds what may even appear on a SEND card.
+    // An alternative scope name is harmless only for the exact same proved span.
+    private val restricted = scope == PriorSpeechScope.SENTENCE || scope == PriorSpeechScope.PARAGRAPH
+    private val bound = when (scope) {
+        PriorSpeechScope.SENTENCE -> sentence
+        PriorSpeechScope.PARAGRAPH -> upper?.let { part(it, "paragraph", "last") }
+        else -> null
+    }
+    private val boundScopes = buildMap {
+        val span = bound ?: return@buildMap
+        if (scope == PriorSpeechScope.SENTENCE || span == sentence) put("sentence", span)
+        if (scope == PriorSpeechScope.PARAGRAPH) put("paragraph:last", span)
+        if (doc.selected && span == selected) put("selection", span)
+        if (!doc.selected && span == previous) put("previous", span)
+    }
 
     // Only capability names, not content, counts, offsets, or a model-supplied address.
     fun available(): List<String> = when {
+        restricted -> boundScopes.keys.map { it.substringBefore(':') }
         selected != null -> listOf("selection", "line", "paragraph", "sentence")
         previous != null -> listOf("previous", "line", "paragraph", "sentence")
         recent != null -> listOf("sentence")
@@ -20,16 +40,16 @@ internal class SpeechMaterial(
     }
 
     fun resolve(id: String): VoicePatch? {
-        val patch = when (id) {
+        val patch = (if (restricted) boundScopes[id] else when (id) {
             "selection" -> selected
             "previous" -> if (!doc.selected) previous else null
-            "sentence" -> if (doc.selected) selected?.let(::lastSentence) else recent
+            "sentence" -> sentence
             else -> {
                 val unit = id.substringBefore(':')
                 if (unit !in setOf("line", "paragraph")) return null
                 part(upper ?: return null, unit, id.substringAfter(':', ""))
             }
-        } ?: return null
+        }) ?: return null
         return patch.takeIf { it.before == doc && it.old.isNotBlank() && it.old.length <= CORRECTION_LIMIT &&
             doc.text.startsWith(it.old, it.at) && (!doc.selected || (it.at >= doc.start && it.end <= doc.end)) }
     }
@@ -40,8 +60,9 @@ internal class SpeechMaterial(
     // selection to find a more convenient match, even if only one elsewhere exists.
     fun matches(old: String, value: String): List<VoicePatch> {
         if (doc.selectionOnly || (!doc.selected && !doc.complete) || old.isBlank() || old.length > CORRECTION_LIMIT) return emptyList()
-        val text = selected?.old ?: doc.text
-        val start = selected?.at ?: 0
+        val limit = if (restricted) bound ?: return emptyList() else selected
+        val text = limit?.old ?: doc.text
+        val start = limit?.at ?: 0
         return generateSequence(text.indexOf(old)) { text.indexOf(old, it + 1) }.takeWhile { it >= 0 }.take(100)
             .map { VoicePatch(doc, start + it, old, value) }.toList()
     }

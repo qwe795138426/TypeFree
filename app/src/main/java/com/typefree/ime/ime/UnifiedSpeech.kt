@@ -90,12 +90,14 @@ internal class UnifiedSpeech {
                      confirm: suspend (VoiceReview) -> Int): SemanticTurn {
         clarification = null
         expiredAnswer = false
-        // The last turn is our own verified insertion, not arbitrary surrounding text.
-        // For a partial window lastTurn requires identical text, offset and caret to
-        // the original readback. No matching window means no offered material.
-        val recent = if (allowContext) lastTurn(doc, sentenceOnly = true) else null
-        val previous = if (allowContext) lastTurn(doc, sentenceOnly = false) else null
-        val sources = if (allowContext) SpeechMaterial(doc, previous, recent) else null
+        // Partial windows may expose only our own proved turn, for an explicit relative
+        // source. lastTurn checks the exact readback; the model chooses a scope name,
+        // not the user-authorized size of the source.
+        val scope = priorSourceScope(raw)
+        val offerPrior = allowContext && (doc.complete || scope != null)
+        val recent = if (offerPrior) lastTurn(doc, sentenceOnly = true) else null
+        val previous = if (offerPrior) lastTurn(doc, sentenceOnly = false) else null
+        val sources = if (allowContext) SpeechMaterial(doc, previous, recent, scope) else null
         return SemanticTurn(raw, doc, sources, current, confirm) {
             // Only an IME-local fallback, never a grant for the model.
             unavailable(raw, doc.takeIf { allowContext && !it.selectionOnly })
@@ -261,6 +263,31 @@ internal class UnifiedSpeech {
     }
 
     companion object {
+        // Match a whole source-bearing utterance, not a substring such as “句” inside
+        // quoted text, background facts, or a mixed request. Unparsed partial windows
+        // get no newly offered prior material. Full-window legacy routing is unchanged
+        // unless a narrow source is explicitly recognized.
+        private const val EARLIER = "(?:刚才|刚刚|前面|上面|之前|上(?:一)?轮)(?:说的|录入的|的)?"
+        private val sentenceRef = Regex("(?:[上前]一?句|最后一句|$EARLIER(?:最后一|末一|这(?:一)?|那(?:一)?|一)?句)(?:话|内容)?")
+        private val paragraphRef = Regex("(?:[上前]一?段|最后一段|$EARLIER(?:最后一|末一|这(?:一)?|那(?:一)?|一)?段)(?:话|文字|内容|口述)?")
+        private val turnRef = Regex("(?:$EARLIER(?:整段|整轮|全部|整个(?:口述|内容|发言)|口述)(?:文字|内容|口述)?|" +
+            "上(?:一)?轮(?:的)?(?:全部|整个|整段)?(?:口述|内容|语音)?)")
+        private val politeStart = Regex("^(?:[嗯呃][，, ]*)?(?:(?:请|麻烦|帮我|替我|给我|只|仅)[，, ]*){0,4}")
+        private const val DIRECT_EDIT = "(?:润色|改写|重写|整理|调整|编辑|精简|缩短|改)(?:一下)?"
+        private val sourceAfterEdit = Regex("$DIRECT_EDIT(?:把|将)?(.+)")
+        private val sourceBeforeEdit = Regex("(?:把|将)?(.+?)(?:一起|整体|都)?$DIRECT_EDIT")
+        private fun priorSourceScope(raw: String): PriorSpeechScope? {
+            val line = CorrectionGrammar.clean(raw).replaceFirst(politeStart, "")
+            val operand = (transform.matchEntire(line) ?: sourceAfterEdit.matchEntire(line) ?:
+                sourceBeforeEdit.matchEntire(line))?.groupValues?.get(1) ?: return null
+            return when {
+                sentenceRef.matches(operand) -> PriorSpeechScope.SENTENCE
+                paragraphRef.matches(operand) -> PriorSpeechScope.PARAGRAPH
+                turnRef.matches(operand) -> PriorSpeechScope.TURN
+                else -> null
+            }
+        }
+
         private val answer = Regex("^第([一二三四五六七八九十]|[1-9][0-9]?)([段个处次])$")
         private val confirmations = setOf("确认", "确定", "确认修改")
         private val refusals = setOf("取消", "取消修改", "不要", "算了", "不改了", "不用了")
