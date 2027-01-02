@@ -90,13 +90,12 @@ internal class UnifiedSpeech {
                      confirm: suspend (VoiceReview) -> Int): SemanticTurn {
         clarification = null
         expiredAnswer = false
-        // Partial windows may expose only our own proved turn, for an explicit relative
-        // source. lastTurn checks the exact readback; the model chooses a scope name,
-        // not the user-authorized size of the source.
+        // Keep verified history for local punctuation and whole-edit review. It is
+        // not itself a capability to send material, even for a complete document.
         val scope = priorSourceScope(raw)
-        val offerPrior = allowContext && (doc.complete || scope != null)
-        val recent = if (offerPrior) lastTurn(doc, sentenceOnly = true) else null
-        val previous = if (offerPrior) lastTurn(doc, sentenceOnly = false) else null
+        val readPrior = allowContext && (doc.complete || scope != PriorSpeechScope.NONE)
+        val recent = if (readPrior) lastTurn(doc, sentenceOnly = true) else null
+        val previous = if (readPrior) lastTurn(doc, sentenceOnly = false) else null
         val sources = if (allowContext) SpeechMaterial(doc, previous, recent, scope) else null
         return SemanticTurn(raw, doc, sources, current, confirm) {
             // Only an IME-local fallback, never a grant for the model.
@@ -263,37 +262,47 @@ internal class UnifiedSpeech {
     }
 
     companion object {
-        // Match a whole source-bearing utterance, not a substring such as “句” inside
-        // quoted text, background facts, or a mixed request. Unparsed partial windows
-        // get no newly offered prior material. Full-window legacy routing is unchanged
-        // unless a narrow source is explicitly recognized.
+        // Parse the source slot separately from the writing action. The legacy transform
+        // below classifies a few offline templates; a miss there must never grant a turn.
+        private const val FORM = "(?:一[份封篇个则条])?(?:正式的?|简短的?)?(?:会议|开会|活动|放假)?" +
+            "(?:通知|邮件|公告|文案|邀请函|稿子|发言稿|文章)"
         private const val EARLIER = "(?:刚才|刚刚|前面|上面|之前|上(?:一)?轮)(?:说的|录入的|的)?"
-        private val sentenceRef = Regex("(?:[上前]一?句|最后一句|$EARLIER(?:最后一|末一|这(?:一)?|那(?:一)?|一)?句)(?:话|内容)?")
-        private val paragraphRef = Regex("(?:[上前]一?段|最后一段|$EARLIER(?:最后一|末一|这(?:一)?|那(?:一)?|一)?段)(?:话|文字|内容|口述)?")
-        private val turnRef = Regex("(?:$EARLIER(?:整段|整轮|全部|整个(?:口述|内容|发言)|口述)(?:文字|内容|口述)?|" +
-            "上(?:一)?轮(?:的)?(?:全部|整个|整段)?(?:口述|内容|语音)?)")
+        private const val RECENT = "(?:最后一|末一|这(?:一)?|那(?:一)?|一)?"
+        private val sentenceRef = Regex("(?:[上前]一?句|最后一句|$EARLIER${RECENT}句)(?:话|内容)?")
+        private val paragraphRef = Regex("(?:[上前]一?段|最后一段|$EARLIER${RECENT}段)(?:话|文字|内容|口述)?")
+        private val turnRef = Regex("(?:$EARLIER(?:整段|整轮|全部|整个)(?:文字|内容|口述|发言|语音)?|上(?:一)?轮(?:的)?(?:口述|内容|语音)?)")
+        private val singleRef = Regex("$EARLIER(?:口述|语音)")
         private val politeStart = Regex("^(?:[嗯呃][，, ]*)?(?:(?:请|麻烦|帮我|替我|给我|只|仅)[，, ]*){0,4}")
         private const val DIRECT_EDIT = "(?:润色|改写|重写|整理|调整|编辑|精简|缩短|改)(?:一下)?"
-        private val sourceAfterEdit = Regex("$DIRECT_EDIT(?:把|将)?(.+)")
-        private val sourceBeforeEdit = Regex("(?:把|将)?(.+?)(?:一起|整体|都)?$DIRECT_EDIT")
-        private fun priorSourceScope(raw: String): PriorSpeechScope? {
+        private const val TO_FORM = "(?:(?:转|转换|改|改写|整理|润色|排版|写)(?:成|为)|生成)"
+        private val destination = Regex("(?:$FORM|群?消息)")
+        // Consume the entire action. An open-ended destination would absorb a later
+        // cancellation or narrower operand, even without an ASR comma.
+        private val sourceBeforeEdit = Regex("(?:把|将)?([^，, ]{1,40}?)[，, ]*(?:帮我)?(?:一起|整体|都)?(?:$DIRECT_EDIT|$TO_FORM(.+))")
+        private const val TIME_CHANGE = "(?:开始|结束|会议|开会)?时间(?:延到|推迟到|提前到|调到|改到)[0-9]{1,2}点"
+        private val sourceAfterEdit = Regex("$DIRECT_EDIT(?:把|将)?([^，,]+)(?:[，,]$TIME_CHANGE[，,](?:其他|其余)照旧)?")
+        private val sourceAfterBrief = Regex("(?:写|起草|拟|撰写)$FORM[，, ]*(?:内容|素材|正文)?(?:用|使用|根据|采用|参考)(.+)")
+
+        private fun priorSourceScope(raw: String): PriorSpeechScope {
             val line = CorrectionGrammar.clean(raw).replaceFirst(politeStart, "")
-            val operand = (transform.matchEntire(line) ?: sourceAfterEdit.matchEntire(line) ?:
-                sourceBeforeEdit.matchEntire(line))?.groupValues?.get(1) ?: return null
-            return when {
+            val before = sourceBeforeEdit.matchEntire(line)
+            val operand = (before ?: sourceAfterEdit.matchEntire(line) ?:
+                sourceAfterBrief.matchEntire(line))?.groupValues?.get(1) ?: return PriorSpeechScope.NONE
+            val source = when {
                 sentenceRef.matches(operand) -> PriorSpeechScope.SENTENCE
                 paragraphRef.matches(operand) -> PriorSpeechScope.PARAGRAPH
                 turnRef.matches(operand) -> PriorSpeechScope.TURN
-                else -> null
+                singleRef.matches(operand) -> PriorSpeechScope.SINGLE
+                else -> return PriorSpeechScope.NONE
             }
+            val form = before?.groups?.get(2)?.value
+            return if (form == null || destination.matches(form)) source else PriorSpeechScope.UNRESOLVED
         }
 
         private val answer = Regex("^第([一二三四五六七八九十]|[1-9][0-9]?)([段个处次])$")
         private val confirmations = setOf("确认", "确定", "确认修改")
         private val refusals = setOf("取消", "取消修改", "不要", "算了", "不改了", "不用了")
         private val undoWords = setOf("撤销", "撤消", "撤销修改", "撤销纠错", "撤回上一步", "撤回刚刚的修改")
-        private const val FORM = "(?:一[份封篇个则条])?(?:正式的?|简短的?)?(?:会议|开会|活动|放假)?" +
-            "(?:通知|邮件|公告|文案|邀请函|稿子|发言稿|文章)"
         private const val CONVERT = "(?:转成|转为|转换成|整理成|改写成|改成|润色成|排版成)"
         private val standaloneTransform = Regex("(?:请|麻烦)?(?:帮我|替我|给我)$CONVERT$FORM")
         private val transform = Regex("(?:请|麻烦)?(?:帮我|替我|给我)?(?:把|将)?" +

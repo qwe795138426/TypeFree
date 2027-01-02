@@ -385,17 +385,89 @@ class SemanticVoiceTest {
         assertTrue("a wider scope is ineligible for any SEND/APPLY card in either window", denied.all { it })
     }
 
+    private val conversions = listOf("把最后一句整理成通知", "把刚才最后一句改成通知",
+        "麻烦将刚刚说的最后一句话，帮我写成一封邮件。", "上一轮的最后一句，改写成简短的公告",
+        "请把最后一句转换为群消息", "帮我写一份通知，内容用刚才说的那句话")
+
+    @Test fun scopeUnverifiedBreadthIsNeverOfferedEvenInFullWindows() = runBlocking {
+        val unknown = listOf("润色一下", "只取最后一句的后半部分", "把上一轮全部内容中的第二句改成通知",
+            "例句是‘请润色上一轮全部内容’", "请不要润色上一轮全部内容", "请润色上一轮全部内容，算了，只改最后一句",
+            "请改写上一轮全部内容的开头", "把上一轮改成通知，只用末句", "请把上一轮全部内容改成最后一句")
+        val failures = mutableListOf<String>()
+        for (bounded in listOf(false, true)) for (command in conversions + unknown) {
+            val expected = if (command in conversions) listOf("sentence") else emptyList()
+            for (id in listOf("previous", "paragraph:last", "line:1")) Mic(scopeOutside + scopeNeighbour).use { f ->
+                if (bounded) f.editor.windowStart = scopeOutside.length
+                f.reply = { if (it == 1) plan("dictate") else plan("need", id, instruction = command) }
+                f.say(scopeLatest); f.say(command)
+                val offered = f.user(1)["available"].asJsonArray.map { it.asString }
+                val trace = "bounded=$bounded cmd=$command id=$id offered=$offered cards=${f.reviews.map { it.phase }} calls=${f.requests.size}"
+                println("SPAN_BOUND $trace")
+                if (offered != expected || f.reviews.isNotEmpty() || f.phase !is VoicePhase.Error) failures += trace
+                assertEquals(2, f.requests.size); assertFalse(f.user(1).has("material"))
+                assertEquals(listOf(scopeLatest), f.editor.writes)
+                assertEquals(scopeOutside + scopeNeighbour + scopeLatest, f.editor.currentText())
+            }
+        }
+        assertTrue(failures.joinToString("\n"), failures.isEmpty())
+    }
+
+    @Test fun scopeReportedCommandsAndMixedFinalStayInTheirOwnTurns() = runBlocking {
+        val report = "他说：‘请润色上一轮全部内容’"
+        val mixed = "行，我知道了把逗号删掉。"
+        for (bounded in listOf(false, true)) Mic(scopeOutside + scopeNeighbour).use { f ->
+            if (bounded) f.editor.windowStart = scopeOutside.length
+            f.reply = { n -> when (n) {
+                1 -> plan("dictate")
+                2 -> plan("replace", "punctuation", "，", "", mixed)
+                else -> error("extra request")
+            } }
+            f.say(scopeEarlier); f.say(report, revisions(report), true)
+            assertEquals(1, f.requests.size); assertEquals(listOf(scopeEarlier, report), f.editor.writes)
+            f.say(mixed, revisions(mixed), true)
+            assertEquals(listOf(scopeEarlier, report, "行我知道了"), f.editor.writes)
+            f.say("撤销")
+            assertEquals(scopeOutside + scopeNeighbour + scopeEarlier + report + "行，我知道了", f.editor.currentText())
+            assertEquals(2, f.requests.size); assertTrue(f.reviews.isEmpty())
+            assertTrue(f.requests.none { it.contains(report) || it.contains(scopeNeighbour) })
+        }
+    }
+
+    @Test fun scopeParagraphCannotSwallowANarrowerOrWithdrawnRequest() = runBlocking {
+        for (bounded in listOf(false, true)) for (command in listOf("把最后一段改成通知只用最后一句", "把最后一段改成通知算了别改"))
+            Mic(scopeOutside + scopeNeighbour).use { f ->
+                if (bounded) f.editor.windowStart = scopeOutside.length
+                f.reply = { if (it == 1) plan("dictate") else plan("need", "previous", instruction = command) }
+                f.say(paragraph); f.say(command)
+                assertTrue(f.reviews.isEmpty()); assertEquals(2, f.requests.size)
+                assertTrue(f.user(1)["available"].asJsonArray.isEmpty); assertEquals(listOf(paragraph), f.editor.writes)
+            }
+    }
+
+    @Test fun scopeNarrowConversionCannotReplaceAnOperandInTheNeighbour() = runBlocking {
+        val command = "把最后一句改成通知"
+        for (original in listOf("保留最后一句。明早发货。", "明早发货。这是最后一句。")) Mic().use { f ->
+            f.reply = { if (it == 1) plan("dictate") else plan("replace", "document", "最后一句", "通知", command) }
+            f.say(original); f.say(command)
+            assertEquals(2, f.requests.size); assertTrue(f.reviews.isEmpty())
+            assertEquals(listOf(original), f.editor.writes); assertEquals(original, f.editor.currentText())
+        }
+    }
+
     @Test fun scopeContinuousDictationGrantsOnlyNamedSentenceParagraphOrVerifiedTurn() = runBlocking {
         data class Case(val command: String, val scope: String, val material: String, val changed: String, val phases: List<VoiceReview.Phase>)
         val narrow = listOf(VoiceReview.Phase.SEND_AND_EDIT)
         val full = listOf(VoiceReview.Phase.SEND, VoiceReview.Phase.APPLY)
-        for (c in listOf(
+        val cases = conversions.map { Case(it, "sentence", "明早发货。", "明晨发货。", narrow) } + listOf(
+            Case("把刚才最后一段整理成通知", "paragraph:last", "今天开会。明早发货。", "今天开会。明晨发货。", narrow),
+            Case("把上一轮全部内容改成一份通知", "previous", scopeLatest, scopeLatest.replace("明早", "明晨"), full),
             Case("只润色刚才最后一句", "sentence", "明早发货。", "明晨发货。", narrow),
             Case("请润色刚才最后一段", "paragraph:last", "今天开会。明早发货。", "今天开会。明晨发货。", narrow),
             Case("请把刚才整段一起润色", "previous", scopeLatest, scopeLatest.replace("明早", "明晨"), full),
             Case("请润色上一轮全部内容", "previous", scopeLatest, scopeLatest.replace("明早", "明晨"), full)
-        )) Mic(scopeOutside + scopeNeighbour).use { f ->
-            f.editor.windowStart = scopeOutside.length
+        )
+        for (bounded in listOf(false, true)) for (c in cases) Mic(scopeOutside + scopeNeighbour).use { f ->
+            if (bounded) f.editor.windowStart = scopeOutside.length
             f.reply = { n -> when (n) {
                 1, 2 -> plan("dictate")
                 3 -> plan("need", c.scope, instruction = c.command)
@@ -409,7 +481,9 @@ class SemanticVoiceTest {
                 assertTrue(card.choose(0)); assertFalse(card.choose(0))
             }
             f.say(c.command, revisions(c.command), true)
-            assertEquals(c.phases, f.reviews.map { it.phase }); assertEquals(4, f.requests.size)
+            assertEquals(c.command, c.phases, f.reviews.map { it.phase }); assertEquals(4, f.requests.size)
+            assertEquals(listOf(scopeEarlier, scopeLatest, c.changed), f.editor.writes)
+            println("SPAN_OK bounded=$bounded cmd=${c.command} scope=${c.scope} phases=${c.phases}")
             assertFalse(f.user(2).has("material")); assertEquals(c.material, f.user(3)["material"].asString)
             assertTrue(f.requests.drop(2).none { it.contains(scopeOutside) || it.contains(scopeNeighbour) || it.contains(scopeEarlier) })
             assertEquals(scopeOutside + scopeNeighbour + scopeEarlier + scopeLatest.replace(c.material, c.changed), f.editor.currentText())
@@ -478,7 +552,8 @@ class SemanticVoiceTest {
             } }
             f.approve(source); f.say(source); f.say(request); f.decision = { it.dismiss() }; f.say(next, revisions(next), true)
             assertEquals(4, f.requests.size); assertFalse(f.user(3).has("material"))
-            assertEquals(listOf(source, notice), f.editor.writes); assertEquals(VoicePhase.Idle, f.phase)
+            assertEquals(listOf(source, notice), f.editor.writes); assertTrue(f.phase is VoicePhase.Error)
+            assertEquals(2, f.reviews.size); assertTrue(f.user(3)["available"].asJsonArray.isEmpty)
             f.say("撤销"); assertEquals(source, f.editor.currentText())
         }
     }
@@ -493,7 +568,7 @@ class SemanticVoiceTest {
             f.say(old); f.say(cmd, revisions(cmd), true)
             assertEquals(cmd, 2, f.requests.size); assertEquals(setOf("speech", "available"), f.user(1).keySet())
             assertEquals(listOf(old), f.editor.writes)
-            if (f.reviews.isEmpty()) assertTrue(f.phase is VoicePhase.Error) else assertEquals(VoicePhase.Idle, f.phase)
+            assertTrue(cmd, f.reviews.isEmpty()); assertTrue(f.phase is VoicePhase.Error)
         }
     }
     @Test fun aModelCannotInventAQuoteOrSwapTheCandidateId() = runBlocking {

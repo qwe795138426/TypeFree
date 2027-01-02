@@ -1,6 +1,9 @@
 package com.typefree.ime.ime
 
-internal enum class PriorSpeechScope { SENTENCE, PARAGRAPH, TURN }
+internal enum class PriorSpeechScope {
+    NONE, UNRESOLVED, SENTENCE, PARAGRAPH, TURN,
+    SINGLE // unspecified prior dictation: only if the sentence and turn coincide
+}
 
 /** Address resolution only. A selection or verified previous turn is an upper bound,
  * never evidence of an instruction or permission to disclose it. */
@@ -8,19 +11,22 @@ internal class SpeechMaterial(
     private val doc: VoiceDocument,
     private val previous: VoicePatch?,
     val recent: VoicePatch?,
-    scope: PriorSpeechScope? = null
+    private val scope: PriorSpeechScope
 ) {
     private val selected = if (doc.selected && !doc.selectionOnly) VoicePatch(doc, doc.start,
         doc.text.substring(doc.start, doc.end), "") else null
     private val upper = if (doc.selected) selected else previous
     private val sentence = if (doc.selected) selected?.let(::lastSentence) else recent
-    // An explicit narrower source bounds what may even appear on a SEND card.
-    // An alternative scope name is harmless only for the exact same proved span.
-    private val restricted = scope == PriorSpeechScope.SENTENCE || scope == PriorSpeechScope.PARAGRAPH
+    // Full readback proves an address, never the breadth of a grant. Only an explicit
+    // turn (or the separate selection route) admits relative sub-addresses. Otherwise
+    // both the capability list and the resolver use the same exact-span allowlist.
+    private val relativeUnits = if (doc.selected) scope == PriorSpeechScope.NONE
+        else scope == PriorSpeechScope.TURN && previous != null
     private val bound = when (scope) {
         PriorSpeechScope.SENTENCE -> sentence
         PriorSpeechScope.PARAGRAPH -> upper?.let { part(it, "paragraph", "last") }
-        else -> null
+        PriorSpeechScope.SINGLE -> sentence?.takeIf { it == previous }
+        PriorSpeechScope.NONE, PriorSpeechScope.UNRESOLVED, PriorSpeechScope.TURN -> null
     }
     private val boundScopes = buildMap {
         val span = bound ?: return@buildMap
@@ -32,15 +38,14 @@ internal class SpeechMaterial(
 
     // Only capability names, not content, counts, offsets, or a model-supplied address.
     fun available(): List<String> = when {
-        restricted -> boundScopes.keys.map { it.substringBefore(':') }
+        !relativeUnits -> boundScopes.keys.map { it.substringBefore(':') }
         selected != null -> listOf("selection", "line", "paragraph", "sentence")
         previous != null -> listOf("previous", "line", "paragraph", "sentence")
-        recent != null -> listOf("sentence")
         else -> emptyList()
     }
 
     fun resolve(id: String): VoicePatch? {
-        val patch = (if (restricted) boundScopes[id] else when (id) {
+        val patch = (if (!relativeUnits) boundScopes[id] else when (id) {
             "selection" -> selected
             "previous" -> if (!doc.selected) previous else null
             "sentence" -> sentence
@@ -60,9 +65,11 @@ internal class SpeechMaterial(
     // selection to find a more convenient match, even if only one elsewhere exists.
     fun matches(old: String, value: String): List<VoicePatch> {
         if (doc.selectionOnly || (!doc.selected && !doc.complete) || old.isBlank() || old.length > CORRECTION_LIMIT) return emptyList()
-        val limit = if (restricted) bound ?: return emptyList() else selected
-        val text = limit?.old ?: doc.text
-        val start = limit?.at ?: 0
+        // A relative source names an address, not a literal old/new pair. Even an
+        // exact occurrence of its name in that sentence is not a document command.
+        if (scope != PriorSpeechScope.NONE) return emptyList()
+        val text = selected?.old ?: doc.text
+        val start = selected?.at ?: 0
         return generateSequence(text.indexOf(old)) { text.indexOf(old, it + 1) }.takeWhile { it >= 0 }.take(100)
             .map { VoicePatch(doc, start + it, old, value) }.toList()
     }
