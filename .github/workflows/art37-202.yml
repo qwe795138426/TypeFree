@@ -1,0 +1,72 @@
+name: ART 37 unsigned artifact verification (200 / 201 / 202)
+
+on:
+  push:
+    branches: [ci/art37-202-dd11fb80-893ffb7]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify-art:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require exactly the approved public branch creation and standard runner
+        env:
+          ADMITTED: >-
+            ${{ github.event_name == 'push' && github.event.created && !github.event.deleted &&
+                !github.event.forced && github.event.before == '0000000000000000000000000000000000000000' &&
+                github.ref == 'refs/heads/ci/art37-202-dd11fb80-893ffb7' && github.run_attempt == '1' &&
+                github.repository == 'qwe795138426/TypeFree' && github.repository_id == '1504386601' &&
+                github.repository_owner_id == '40311028' && github.actor_id == '40311028' &&
+                !github.event.repository.private && github.event.repository.visibility == 'public' &&
+                runner.environment == 'github-hosted' && runner.arch == 'X64' }}
+        run: |
+          set -euo pipefail
+          [[ $ADMITTED == true && $(uname -m) == x86_64 && -c /dev/kvm ]]
+          grep -Fx 'VERSION_ID="24.04"' /etc/os-release
+          [[ -x $ANDROID_HOME/platform-tools/adb && -x $ANDROID_HOME/build-tools/37.0.0/dexdump ]]
+          [[ -f $ANDROID_HOME/platforms/android-36/android.jar && -x $JAVA_HOME_17_X64/bin/javac ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Bind the reviewed test source and original probe
+        run: |
+          set -euo pipefail
+          [[ $(git rev-parse HEAD) == "$GITHUB_SHA" ]]
+          [[ $(git rev-parse HEAD^) == 91f067454e3884809bfc704a9b60c0faeb9157d2 ]]
+          [[ $(git rev-parse HEAD^^{tree}) == 893ffb7e6ec22d91c1a045af2e4d3aab289d6e08 ]]
+          [[ $(git diff --name-only HEAD^ HEAD) == .github/workflows/art37-202.yml ]]
+          [[ -z $(git status --porcelain) ]]
+          cd .github/art37
+          printf '%s  Probe.java\n' 9a227cb3cbac0a8e22f82bd5be5173573658730530556091756728c131fa77bc | sha256sum -c -
+          printf '%s  pins.json\n' 65b6f9dc0d4c470680a30480c7d38510007fb2845262252c8641dda8b943a774 | sha256sum -c -
+      - name: Read the three original artifacts and verify receipts, APKs and DEX calls
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: .github/art37
+        run: timeout 360 python3 -B fetch.py
+      - name: Prepare pinned Google SDK and compile only Probe.java
+        working-directory: .github/art37
+        run: timeout 720 bash sdk.sh
+      - name: Offline KVM guest — six real framework constructions
+        working-directory: .github/art37
+        run: |
+          set -euo pipefail
+          # Use the VM's existing sudo only to isolate networking and drop to the runner
+          # with access to /dev/kvm. No root emulator, udev changes or world-writable devices.
+          uid=$(id -u); gid=$(id -g); kgid=$gid
+          if [[ $(stat -c %G /dev/kvm) == kvm ]]; then kgid=$(stat -c %g /dev/kvm); fi
+          [[ $uid != 0 && $gid != 0 && $kgid != 0 ]]
+          sudo -n /usr/bin/unshare --net -- /bin/sh -ec '
+            PATH=/usr/sbin:/usr/bin:/sbin:/bin
+            ip link set lo up
+            exec /usr/bin/setpriv --reuid="$1" --regid="$2" --groups="$3" --no-new-privs \
+              /usr/bin/env -i PATH="$4/sdk/platform-tools:$4/sdk/emulator:/usr/sbin:/usr/bin:/bin" \
+              ANDROID_HOME="$4/sdk" RUNNER_TEMP="$4" GITHUB_RUN_ID="$5" GITHUB_SHA="$6" \
+              /usr/bin/timeout --kill-after=15s 600 /bin/bash offline.sh
+          ' sh "$uid" "$gid" "$kgid" "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_SHA"
